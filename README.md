@@ -20,3 +20,21 @@ Think about what your website does:
 - Reveals where money is actually going.
 
 **ARGUS becomes the entity watching over your financial world.**
+
+
+## Quick start
+
+```bash
+uv sync
+uv run uvicorn argus.main:app --reload
+```
+
+Open `http://localhost:8000` (UI) or `http://localhost:8000/docs` (FastAPI docs).
+
+Copy `.env.example` to `.env` to override defaults (`OPENAI_BASE_URL`, `OPENAI_MODEL`, `OPENAI_API_KEY`, etc.).
+
+Run tests:
+
+```bash
+uv run pytest
+```
