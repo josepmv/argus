@@ -136,6 +136,22 @@ class Business(SQLModel, table=True):
     description: str | None = Field(default=None)
 
 
+class BusinessCreate(BaseModel):
+    business_name: str
+    location: str | None = None
+    coordinates: str | None = None
+    web: str | None = None
+    description: str | None = None
+
+
+class BusinessUpdate(BaseModel):
+    business_name: str | None = None
+    location: str | None = None
+    coordinates: str | None = None
+    web: str | None = None
+    description: str | None = None
+
+
 class BusinessRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

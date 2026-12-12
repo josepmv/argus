@@ -27,10 +27,14 @@ def _seed_transactions(descriptions: list[str]) -> None:
         session.commit()
 
 
-def test_list_businesses_includes_unknown_sentinel(client):
+def test_list_businesses_excludes_unknown_by_default_and_includes_when_requested(client):
     resp = client.get("/api/businesses")
     assert resp.status_code == 200
-    data = resp.json()
+    assert resp.json() == []
+
+    resp_all = client.get("/api/businesses", params={"include_unknown": "true"})
+    assert resp_all.status_code == 200
+    data = resp_all.json()
     assert any(b["id"] == UNKNOWN_BUSINESS_ID and b["business_name"] == "Unidentified" for b in data)
 
 
@@ -68,8 +72,10 @@ def test_admin_start_runs_job_and_updates_status_and_businesses(client):
     assert final["summary"]["unidentified_transactions"] == 1
     assert final["summary"]["known_businesses"] == 1
 
-    businesses = client.get("/api/businesses").json()
+    businesses = client.get("/api/businesses", params={"include_unknown": "true"}).json()
     assert {b["business_name"] for b in businesses} == {"Unidentified", "Decathlon"}
+    visible_businesses = client.get("/api/businesses").json()
+    assert [b["business_name"] for b in visible_businesses] == ["Decathlon"]
 
 
 def test_admin_start_returns_409_while_running_and_cancel_stops(client):
@@ -97,3 +103,78 @@ def test_admin_start_returns_409_while_running_and_cancel_stops(client):
             break
         time.sleep(0.02)
     assert st is not None and st["state"] == "cancelled"
+
+
+def test_business_crud_and_unknown_protection(client):
+    # id=0 sentinel cannot be retrieved, edited, or deleted
+    assert client.get(f"/api/businesses/{UNKNOWN_BUSINESS_ID}").status_code == 404
+    assert (
+        client.patch(f"/api/businesses/{UNKNOWN_BUSINESS_ID}", json={"business_name": "Hacked"}).status_code == 404
+    )
+    assert client.delete(f"/api/businesses/{UNKNOWN_BUSINESS_ID}").status_code == 404
+
+    # Cannot create a business named "Unidentified" (conflicts with id=0)
+    assert client.post("/api/businesses", json={"business_name": "Unidentified"}).status_code == 409
+
+    # Create
+    created = client.post(
+        "/api/businesses",
+        json={
+            "business_name": "Blue Harbor Cafe",
+            "location": "Barcelona, Spain",
+            "coordinates": "41.3851,2.1734",
+            "web": "https://blueharbor.example",
+            "description": "Specialty coffee shop",
+        },
+    )
+    assert created.status_code == 201
+    biz = created.json()
+    assert biz["id"] >= 1
+    assert biz["business_name"] == "Blue Harbor Cafe"
+
+    # Duplicate name (case-insensitive) -> 409
+    assert client.post("/api/businesses", json={"business_name": "blue harbor cafe"}).status_code == 409
+
+    # Get & Patch
+    assert client.get(f"/api/businesses/{biz['id']}").json()["web"] == "https://blueharbor.example"
+    updated = client.patch(
+        f"/api/businesses/{biz['id']}",
+        json={"business_name": "Blue Harbor Roasters", "location": "Madrid, Spain"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["business_name"] == "Blue Harbor Roasters"
+    assert updated.json()["location"] == "Madrid, Spain"
+    assert updated.json()["description"] == "Specialty coffee shop"
+
+    # Delete unreferenced business succeeds
+    assert client.delete(f"/api/businesses/{biz['id']}").status_code == 204
+    assert client.get(f"/api/businesses/{biz['id']}").status_code == 404
+
+
+def test_delete_business_refused_when_referenced_by_transactions_or_lookups(client):
+    from argus.models import BusinessLookup
+
+    biz = client.post("/api/businesses", json={"business_name": "Decathlon"}).json()
+    factory = main_module.app.dependency_overrides[get_session_factory]()
+
+    # Referenced by a lookup -> 409
+    with factory() as session:
+        session.add(BusinessLookup(merchant_name="decathlon", business_id=biz["id"]))
+        session.commit()
+    resp_lookup = client.delete(f"/api/businesses/{biz['id']}")
+    assert resp_lookup.status_code == 409
+
+    # Referenced by a transaction -> 409
+    with factory() as session:
+        session.add(
+            Transaction(
+                account_id=1,
+                purchased_at=datetime(2026, 4, 1, 10, 0),
+                description="Decathlon",
+                amount=Decimal("-30.00"),
+                business_id=biz["id"],
+            )
+        )
+        session.commit()
+    resp_tx = client.delete(f"/api/businesses/{biz['id']}")
+    assert resp_tx.status_code == 409

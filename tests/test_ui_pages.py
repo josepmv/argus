@@ -99,3 +99,20 @@ def test_transactions_page_shows_business_column(client, ui_http):
     assert "Decathlon Official" in page
     assert "Unidentified" in page
     assert "—" in page
+
+
+def test_businesses_page_renders_and_hides_unknown(client, ui_http):
+    empty = client.get("/businesses")
+    assert empty.status_code == 200
+    assert "No businesses yet" in empty.text
+    assert "Unidentified" not in empty.text
+    assert "Failed to load" not in empty.text
+
+    client.post(
+        "/api/businesses",
+        json={"business_name": "Blue Harbor Cafe", "location": "Barcelona", "description": "Coffee shop"},
+    )
+    page = client.get("/businesses").text
+    assert "Blue Harbor Cafe" in page
+    assert "Barcelona" in page
+    assert "Unidentified" not in page

@@ -46,7 +46,7 @@ async def render_transactions_page() -> None:
             params = {} if account_select.value == ALL_ACCOUNTS else {"account_id": account_select.value}
             try:
                 transactions = await api_request("GET", "/api/transactions", params=params)
-                businesses = await api_request("GET", "/api/businesses")
+                businesses = await api_request("GET", "/api/businesses", params={"include_unknown": "true"})
             except Exception as exc:
                 ui.label(f"Failed to load transactions: {exc}").classes("text-red-600")
                 return
