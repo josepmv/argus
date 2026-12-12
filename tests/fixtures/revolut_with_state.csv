@@ -1,0 +1,7 @@
+Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance
+Transfer,Current,2026-04-02 10:15:00,2026-04-02 10:15:01,Transfer to Alex Morgan,-25.00,0.00,EUR,COMPLETED,1475.00
+Topup,Current,2026-04-03 08:30:12,2026-04-03 08:30:12,Money added via instant transfer,100.00,0.00,EUR,COMPLETED,1575.00
+Card Payment,Current,2026-04-04 12:05:30,2026-04-05 07:10:00,Meadow Coffee,-4.80,0.00,EUR,COMPLETED,1570.20
+Transfer,Current,2026-04-05 18:00:00,,Pending transfer to Sam Taylor,-15.00,0.00,EUR,PENDING,
+Card Payment,Current,2026-04-06 09:20:00,2026-04-06 09:20:05,Cancelled order,-12.50,0.00,EUR,REVERTED,1570.20
+Transfer,Current,2026-04-07 19:45:10,2026-04-07 19:45:11,To EUR Savings Vault,-500.00,0.00,EUR,COMPLETED,1070.20

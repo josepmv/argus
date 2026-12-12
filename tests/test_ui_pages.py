@@ -31,7 +31,7 @@ def test_transactions_page_lists_imported(client, ui_http):
 
     acc = client.post("/api/accounts", json=ACC).json()
     assert "No transactions yet" in client.get("/transactions").text
-    sample = (Path(__file__).parent / "fixtures" / "revolut_credit_card.csv").read_bytes()
+    sample = (Path(__file__).parent / "fixtures" / "revolut_without_state.csv").read_bytes()
     client.post(
         "/api/imports",
         data={"account_id": acc["id"], "importer": "revolut_csv"},

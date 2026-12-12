@@ -9,6 +9,7 @@ from argus.models import Transaction
 REQUIRED_COLUMNS = ("Type", "Started Date", "Completed Date", "Description", "Amount", "Fee")
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 PURCHASE_TYPE = "CARD_PAYMENT"
+COMPLETED_STATE = "COMPLETED"
 
 
 def _parse_date(value: str, column: str) -> datetime:
@@ -29,7 +30,7 @@ def _parse_decimal(value: str, column: str) -> Decimal:
 
 
 class RevolutCsvImporter:
-    """Revolut credit card statement exported as CSV. Imports card purchases only."""
+    """Revolut CSV statement importer."""
 
     name = "revolut_csv"
     label = "Revolut (CSV)"
@@ -48,14 +49,17 @@ class RevolutCsvImporter:
             if missing:
                 raise ImportFileError(f"Missing columns: {', '.join(missing)}")
 
+            # Revolut exports two CSV formats: one includes a State column (plus Product/Currency)
+            # with Title Case types (Transfer, Topup, Card Payment, ...) and filters by
+            # State == COMPLETED; the other omits State and only imports CARD_PAYMENT rows.
+            has_state_column = "State" in columns
+
             transactions: list[Transaction] = []
             skipped = 0
             for raw in reader:
                 row_number += 1
                 row = {(k or "").strip(): (v or "") for k, v in raw.items()}
-                # Skip non-purchases (e.g. repayments) and pending purchases: a pending row has no
-                # Completed Date and its amount may still change; a later export brings it settled.
-                if row["Type"].strip() != PURCHASE_TYPE or not row["Completed Date"].strip():
+                if self._should_skip(row, has_state_column=has_state_column):
                     skipped += 1
                     continue
                 try:
@@ -67,11 +71,20 @@ class RevolutCsvImporter:
         return ParseOutput(transactions=transactions, skipped=skipped)
 
     @staticmethod
+    def _should_skip(row: dict[str, str], *, has_state_column: bool) -> bool:
+        # Pending rows have no Completed Date and their amount may still change.
+        if not row["Completed Date"].strip():
+            return True
+        if has_state_column:
+            return row["State"].strip().upper() != COMPLETED_STATE
+        return row["Type"].strip() != PURCHASE_TYPE
+
+    @staticmethod
     def _to_transaction(row: dict[str, str]) -> Transaction:
         return Transaction(
             purchased_at=_parse_date(row["Started Date"], "Started Date"),
             settled_at=_parse_date(row["Completed Date"], "Completed Date"),
             description=row["Description"].strip(),
             amount=_parse_decimal(row["Amount"], "Amount"),
-            fee=_parse_decimal(row["Fee"] or "0", "Fee"),
+            fee=_parse_decimal(row["Fee"].strip() or "0", "Fee"),
         )
