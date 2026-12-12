@@ -6,6 +6,7 @@ NAV_ITEMS = (
     ("accounts", "Accounts", "/accounts"),
     ("import", "Import", "/import"),
     ("transactions", "Transactions", "/transactions"),
+    ("admin", "Admin", "/admin"),
 )
 
 

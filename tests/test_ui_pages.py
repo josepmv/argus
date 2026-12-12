@@ -40,3 +40,12 @@ def test_transactions_page_lists_imported(client, ui_http):
     page = client.get("/transactions").text
     assert "Blue Harbor Cafe" in page
     assert "-18.25" in page
+
+
+def test_admin_page_renders_summary_and_controls(client, ui_http):
+    resp = client.get("/admin")
+    assert resp.status_code == 200
+    assert "Business Identification" in resp.text
+    assert "Run Business Identification" in resp.text
+    assert "Pending" in resp.text
+    assert "Failed to load" not in resp.text
