@@ -1,0 +1,219 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Literal
+
+from pydantic import BaseModel, Field
+from sqlalchemy import func
+from sqlmodel import Session, select
+
+from argus.classification.business_identifier import identify_business
+from argus.classification.schemas import BusinessIdentificationResult
+from argus.models import UNKNOWN_BUSINESS_ID, UNKNOWN_BUSINESS_NAME, Business, BusinessLookup, Transaction
+
+IdentifyFn = Callable[[str], Awaitable[BusinessIdentificationResult]]
+
+
+class MerchantOutcome(BaseModel):
+    merchant_name: str
+    outcome: Literal["cache_hit", "identified", "unidentified", "error"]
+    business_name: str | None = None
+    business_id: int | None = None
+    transactions_updated: int = 0
+    error: str | None = None
+
+
+class BusinessIdentificationProgress(BaseModel):
+    total_merchants: int = 0
+    processed_merchants: int = 0
+    total_transactions: int = 0
+    updated_transactions: int = 0
+    cache_hits: int = 0
+    newly_identified: int = 0
+    unidentified: int = 0
+    errors: int = 0
+    current_merchant: str | None = None
+    outcomes: list[MerchantOutcome] = Field(default_factory=list)
+
+
+def _update_pending_transactions(session: Session, tx_ids: list[int], business_id: int) -> int:
+    txs = list(
+        session.exec(
+            select(Transaction).where(
+                Transaction.id.in_(tx_ids),
+                Transaction.business_id.is_(None),
+            )
+        ).all()
+    )
+    for tx in txs:
+        tx.business_id = business_id
+        session.add(tx)
+    return len(txs)
+
+
+def _collect_pending_groups(session: Session) -> list[tuple[str, str, list[int]]]:
+    pending = session.exec(
+        select(Transaction.id, Transaction.description)
+        .where(Transaction.business_id.is_(None))
+        .order_by(Transaction.id)
+    ).all()
+
+    grouped: dict[str, tuple[str, list[int]]] = {}
+    for tx_id, raw_desc in pending:
+        if tx_id is None:
+            continue
+        cleaned = (raw_desc or "").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in grouped:
+            grouped[key] = (cleaned, [])
+        grouped[key][1].append(tx_id)
+
+    return [(key, display, ids) for key, (display, ids) in sorted(grouped.items())]
+
+
+async def run_business_identification(
+    session_factory: Callable[[], Session],
+    *,
+    identify_fn: IdentifyFn | None = None,
+    on_progress: Callable[[BusinessIdentificationProgress], None] | None = None,
+    cancel_event: asyncio.Event | None = None,
+) -> BusinessIdentificationProgress:
+    resolver: IdentifyFn = identify_fn or identify_business
+
+    with session_factory() as session:
+        groups = _collect_pending_groups(session)
+
+    progress = BusinessIdentificationProgress(
+        total_merchants=len(groups),
+        total_transactions=sum(len(ids) for _, _, ids in groups),
+    )
+
+    def emit() -> None:
+        if on_progress is not None:
+            on_progress(progress.model_copy(deep=True))
+
+    emit()
+
+    for key, merchant_name, tx_ids in groups:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+
+        progress.current_merchant = merchant_name
+        emit()
+
+        # 1. Check lookup cache first
+        cached_business_id: int | None = None
+        cached_business_name: str | None = None
+        with session_factory() as session:
+            lookup = session.exec(
+                select(BusinessLookup).where(func.lower(BusinessLookup.merchant_name) == key)
+            ).first()
+            if lookup is not None:
+                cached_business_id = lookup.business_id
+                biz = session.get(Business, cached_business_id)
+                cached_business_name = biz.business_name if biz is not None else UNKNOWN_BUSINESS_NAME
+                updated = _update_pending_transactions(session, tx_ids, cached_business_id)
+                session.commit()
+                progress.cache_hits += 1
+                progress.updated_transactions += updated
+                progress.outcomes.append(
+                    MerchantOutcome(
+                        merchant_name=merchant_name,
+                        outcome="cache_hit",
+                        business_name=cached_business_name,
+                        business_id=cached_business_id,
+                        transactions_updated=updated,
+                    )
+                )
+                progress.processed_merchants += 1
+                emit()
+                continue
+
+        # 2. Cache miss — call identifier outside DB transaction
+        try:
+            result = await resolver(merchant_name)
+        except Exception as exc:
+            progress.errors += 1
+            progress.outcomes.append(
+                MerchantOutcome(
+                    merchant_name=merchant_name,
+                    outcome="error",
+                    error=str(exc),
+                )
+            )
+            progress.processed_merchants += 1
+            emit()
+            continue
+
+        # 3. Persist result + lookup + transaction updates atomically per merchant
+        with session_factory() as session:
+            try:
+                if result.identified and result.business is not None:
+                    identified = result.business
+                    business = session.exec(
+                        select(Business).where(
+                            func.lower(Business.business_name) == identified.business_name.lower()
+                        )
+                    ).first()
+                    if business is None:
+                        business = Business(
+                            business_name=identified.business_name,
+                            location=identified.location,
+                            coordinates=identified.coordinates,
+                            web=identified.web,
+                            description=identified.description,
+                        )
+                        session.add(business)
+                        session.flush()
+                    assert business.id is not None
+                    target_business_id = business.id
+                    target_business_name = business.business_name
+                    outcome_kind: Literal["identified", "unidentified"] = (
+                        "unidentified" if target_business_id == UNKNOWN_BUSINESS_ID else "identified"
+                    )
+                else:
+                    target_business_id = UNKNOWN_BUSINESS_ID
+                    target_business_name = UNKNOWN_BUSINESS_NAME
+                    outcome_kind = "unidentified"
+
+                existing_lookup = session.exec(
+                    select(BusinessLookup).where(func.lower(BusinessLookup.merchant_name) == key)
+                ).first()
+                if existing_lookup is None:
+                    session.add(BusinessLookup(merchant_name=merchant_name, business_id=target_business_id))
+
+                updated = _update_pending_transactions(session, tx_ids, target_business_id)
+                session.commit()
+
+                if outcome_kind == "identified":
+                    progress.newly_identified += 1
+                else:
+                    progress.unidentified += 1
+                progress.updated_transactions += updated
+                progress.outcomes.append(
+                    MerchantOutcome(
+                        merchant_name=merchant_name,
+                        outcome=outcome_kind,
+                        business_name=target_business_name,
+                        business_id=target_business_id,
+                        transactions_updated=updated,
+                    )
+                )
+            except Exception as exc:
+                session.rollback()
+                progress.errors += 1
+                progress.outcomes.append(
+                    MerchantOutcome(
+                        merchant_name=merchant_name,
+                        outcome="error",
+                        error=str(exc),
+                    )
+                )
+
+        progress.processed_merchants += 1
+        emit()
+
+    progress.current_merchant = None
+    emit()
+    return progress
