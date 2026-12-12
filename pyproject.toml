@@ -5,6 +5,7 @@ description = "Argus - Hello World stack with uv, FastAPI, SQLModel, NiceGUI, an
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "ddgs>=7.0.0",
     "fastapi>=0.115.0",
     "httpx>=0.28.0",
     "nicegui>=2.10.0",
