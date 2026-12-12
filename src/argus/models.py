@@ -118,6 +118,45 @@ class AccountRead(BaseModel):
     currency: str
 
 
+UNKNOWN_BUSINESS_ID = 0
+UNKNOWN_BUSINESS_NAME = "Unidentified"
+UNKNOWN_BUSINESS_DESCRIPTION = "Business could not be identified"
+
+
+class Business(SQLModel, table=True):
+    __tablename__ = "businesses"
+
+    id: int | None = Field(default=None, primary_key=True)
+    business_name: str = Field(
+        sa_column=Column(String(collation="NOCASE"), unique=True, index=True, nullable=False),
+    )
+    location: str | None = Field(default=None)
+    coordinates: str | None = Field(default=None)
+    web: str | None = Field(default=None)
+    description: str | None = Field(default=None)
+
+
+class BusinessRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    business_name: str
+    location: str | None = None
+    coordinates: str | None = None
+    web: str | None = None
+    description: str | None = None
+
+
+class BusinessLookup(SQLModel, table=True):
+    __tablename__ = "business_lookups"
+
+    id: int | None = Field(default=None, primary_key=True)
+    merchant_name: str = Field(
+        sa_column=Column(String(collation="NOCASE"), unique=True, index=True, nullable=False),
+    )
+    business_id: int = Field(foreign_key="businesses.id", index=True)
+
+
 class Transaction(SQLModel, table=True):
     """A card or account movement. Parsers return unsaved instances (no id, no account_id)."""
 
@@ -128,6 +167,7 @@ class Transaction(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     account_id: int | None = Field(default=None, foreign_key="accounts.id", index=True)
+    business_id: int | None = Field(default=None, foreign_key="businesses.id", index=True)
     purchased_at: NaiveDatetime
     settled_at: NaiveDatetime | None = None
     description: str
