@@ -3,10 +3,16 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel.pool import StaticPool
 
+import argus.api as api_module
+import argus.classification.classifier as classifier_module
+import argus.main as main_module
 from argus.classification.business_identifier import identify_business
 from argus.classification.classifier import classify_transaction
 from argus.classification.schemas import (
@@ -16,6 +22,7 @@ from argus.classification.schemas import (
     TransactionInput,
 )
 from argus.classification.search import DuckDuckGoSearchProvider, SearchResult
+from argus.db import get_session
 from argus.models import ProjectRead, TagRead
 
 
@@ -410,3 +417,177 @@ def test_classify_transaction_empty_projects_and_tags_skips_llm() -> None:
         classify_transaction(tx, [], [], model=FunctionModel(fail_if_called))
     )
     assert result == ClassificationResult(project=None, tags=[], reasoning=None)
+
+
+@pytest.fixture
+def api_client(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(main_module, "init_db", lambda: None)
+
+    def override_get_session():
+        with Session(engine) as session:
+            yield session
+
+    main_module.app.dependency_overrides[get_session] = override_get_session
+    try:
+        with TestClient(main_module.app) as test_client:
+            yield test_client
+    finally:
+        main_module.app.dependency_overrides.clear()
+
+
+def test_identify_business_endpoint(api_client: TestClient, monkeypatch) -> None:
+    async def fake_identify_business(
+        merchant_name: str,
+        location: str | None = None,
+        coordinates: str | None = None,
+        **kwargs,
+    ) -> BusinessIdentificationResult:
+        return BusinessIdentificationResult(
+            identified=True,
+            business=IdentifiedBusiness(
+                business_name="La Mar",
+                location=location or "Barcelona, Spain",
+                coordinates="41.3851, 2.1734",
+                web="https://lamar.example.com",
+                description="Seafood restaurant in Barcelona.",
+            ),
+        )
+
+    monkeypatch.setattr(api_module, "identify_business", fake_identify_business)
+
+    resp = api_client.post(
+        "/api/identify-business",
+        json={"merchant_name": "LA MAR", "location": "Barcelona"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["identified"] is True
+    assert body["business"]["business_name"] == "La Mar"
+    assert body["business"]["coordinates"] == "41.3851, 2.1734"
+
+    bad = api_client.post("/api/identify-business", json={"merchant_name": "   "})
+    assert bad.status_code == 422
+
+
+def test_classify_endpoint_loads_projects_and_tags_from_db(
+    api_client: TestClient, monkeypatch
+) -> None:
+    proj = api_client.post(
+        "/api/projects",
+        json={"name": "Trip", "assign_rules": "July 2026"},
+    ).json()
+    tag = api_client.post(
+        "/api/tags",
+        json={"name": "coffee", "assign_rules": "< 10 EUR"},
+    ).json()
+
+    captured: dict = {}
+
+    async def fake_classify(transaction, projects, tags, **kwargs) -> ClassificationResult:
+        captured["projects"] = list(projects)
+        captured["tags"] = list(tags)
+        return ClassificationResult(
+            project=projects[0],
+            tags=[tags[0]],
+            reasoning="Matched DB rules.",
+        )
+
+    monkeypatch.setattr(api_module, "classify_transaction", fake_classify)
+
+    resp = api_client.post(
+        "/api/classify",
+        json={
+            "transaction": {
+                "date_time": "2026-07-15T09:15:00",
+                "merchant_name": "LA MAR",
+                "amount": "6.50",
+                "currency": "EUR",
+            }
+        },
+    )
+    assert resp.status_code == 200
+    assert [p.id for p in captured["projects"]] == [proj["id"]]
+    assert [t.id for t in captured["tags"]] == [tag["id"]]
+    assert resp.json()["project"]["name"] == "Trip"
+    assert [t["name"] for t in resp.json()["tags"]] == ["coffee"]
+
+
+def test_classify_endpoint_accepts_explicit_projects_and_tags(
+    api_client: TestClient, monkeypatch
+) -> None:
+    captured: dict = {}
+
+    async def fake_classify(transaction, projects, tags, *, business=None, **kwargs) -> ClassificationResult:
+        captured["projects"] = list(projects)
+        captured["tags"] = list(tags)
+        captured["business"] = business
+        return ClassificationResult(project=projects[0], tags=[tags[0]])
+
+    monkeypatch.setattr(api_module, "classify_transaction", fake_classify)
+
+    resp = api_client.post(
+        "/api/classify",
+        json={
+            "transaction": {
+                "date_time": "2026-07-15T13:00:00",
+                "merchant_name": "LA MAR",
+                "amount": "35.00",
+                "currency": "EUR",
+            },
+            "business": {
+                "business_name": "La Mar",
+                "location": "Barcelona",
+                "coordinates": "41.3851, 2.1734",
+                "description": "Seafood restaurant.",
+            },
+            "projects": [{"id": 7, "name": "Summer Trip"}],
+            "tags": [{"id": 3, "name": "restaurant"}],
+        },
+    )
+    assert resp.status_code == 200
+    assert captured["business"] is not None
+    assert captured["business"].business_name == "La Mar"
+    assert [p.id for p in captured["projects"]] == [7]
+    assert [t.id for t in captured["tags"]] == [3]
+
+
+def test_classify_endpoint_empty_db_returns_empty_without_llm(
+    api_client: TestClient, monkeypatch
+) -> None:
+    def fail_build_model(*args, **kwargs):
+        raise AssertionError("LLM should not be called when DB has no projects or tags")
+
+    monkeypatch.setattr(classifier_module, "build_openai_model", fail_build_model)
+
+    resp = api_client.post(
+        "/api/classify",
+        json={
+            "transaction": {
+                "date_time": "2026-07-15T13:00:00",
+                "merchant_name": "LA MAR",
+                "amount": "20.00",
+            }
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"project": None, "tags": [], "reasoning": None}
+
+
+def test_classify_endpoint_blank_merchant_returns_422(api_client: TestClient) -> None:
+    resp = api_client.post(
+        "/api/classify",
+        json={
+            "transaction": {
+                "date_time": "2026-07-15T13:00:00",
+                "merchant_name": "   ",
+                "amount": "20.00",
+            }
+        },
+    )
+    assert resp.status_code == 422

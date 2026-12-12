@@ -6,6 +6,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from argus.ai import ask_llm
+from argus.classification import (
+    BusinessIdentificationResult,
+    ClassificationResult,
+    ClassifyRequest,
+    IdentifyBusinessRequest,
+    classify_transaction,
+    identify_business,
+)
 from argus.db import get_session
 from argus.models import (
     AskRequest,
@@ -208,3 +216,59 @@ async def ask(payload: AskRequest) -> AskResponse:
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM call failed: {exc}") from exc
+
+
+# --- Classification ---
+
+
+@router.post("/identify-business", response_model=BusinessIdentificationResult)
+async def identify_business_endpoint(
+    payload: IdentifyBusinessRequest,
+) -> BusinessIdentificationResult:
+    try:
+        return await identify_business(
+            merchant_name=payload.merchant_name,
+            location=payload.location,
+            coordinates=payload.coordinates,
+            max_search_queries=payload.max_search_queries,
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+            model_name=payload.model,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Business identification failed: {exc}") from exc
+
+
+@router.post("/classify", response_model=ClassificationResult)
+async def classify_endpoint(
+    payload: ClassifyRequest,
+    session: Session = Depends(get_session),
+) -> ClassificationResult:
+    projects = (
+        payload.projects
+        if payload.projects is not None
+        else [
+            ProjectRead.model_validate(project)
+            for project in session.exec(select(Project).order_by(func.lower(Project.name), Project.id)).all()
+        ]
+    )
+    tags = (
+        payload.tags
+        if payload.tags is not None
+        else [
+            TagRead.model_validate(tag)
+            for tag in session.exec(select(Tag).order_by(func.lower(Tag.name), Tag.id)).all()
+        ]
+    )
+    try:
+        return await classify_transaction(
+            transaction=payload.transaction,
+            projects=projects,
+            tags=tags,
+            business=payload.business,
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+            model_name=payload.model,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Transaction classification failed: {exc}") from exc
