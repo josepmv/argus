@@ -4,8 +4,10 @@ NAV_ITEMS = (
     ("projects", "Projects", "/projects"),
     ("tags", "Tags", "/tags"),
     ("accounts", "Accounts", "/accounts"),
+    ("businesses", "Businesses", "/businesses"),
     ("import", "Import", "/import"),
     ("transactions", "Transactions", "/transactions"),
+    ("admin", "Admin", "/admin"),
 )
 
 

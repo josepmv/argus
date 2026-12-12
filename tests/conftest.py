@@ -4,7 +4,7 @@ from sqlmodel import Session, SQLModel, create_engine
 from sqlmodel.pool import StaticPool
 
 import argus.main as main_module
-from argus.db import get_session
+from argus.db import get_session, get_session_factory, init_db
 
 
 @pytest.fixture
@@ -14,7 +14,7 @@ def client(monkeypatch):
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    SQLModel.metadata.create_all(engine)
+    init_db(engine)
     monkeypatch.setattr(main_module, "init_db", lambda: None)
 
     def override_get_session():
@@ -22,6 +22,7 @@ def client(monkeypatch):
             yield session
 
     main_module.app.dependency_overrides[get_session] = override_get_session
+    main_module.app.dependency_overrides[get_session_factory] = lambda: (lambda: Session(engine))
     try:
         with TestClient(main_module.app) as test_client:
             yield test_client

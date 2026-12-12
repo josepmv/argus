@@ -118,6 +118,55 @@ class AccountRead(BaseModel):
     currency: str
 
 
+class Business(SQLModel, table=True):
+    __tablename__ = "businesses"
+
+    id: int | None = Field(default=None, primary_key=True)
+    business_name: str = Field(
+        sa_column=Column(String(collation="NOCASE"), unique=True, index=True, nullable=False),
+    )
+    merchant_name: str | None = Field(
+        default=None,
+        sa_column=Column(String, unique=True, index=True, nullable=True),
+    )
+    location: str | None = Field(default=None)
+    coordinates: str | None = Field(default=None)
+    web: str | None = Field(default=None)
+    description: str | None = Field(default=None)
+    unidentified: bool = Field(default=False, index=True)
+
+
+class BusinessCreate(BaseModel):
+    business_name: str
+    location: str | None = None
+    coordinates: str | None = None
+    web: str | None = None
+    description: str | None = None
+    unidentified: bool = False
+
+
+class BusinessUpdate(BaseModel):
+    business_name: str | None = None
+    location: str | None = None
+    coordinates: str | None = None
+    web: str | None = None
+    description: str | None = None
+    unidentified: bool | None = None
+
+
+class BusinessRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    business_name: str
+    merchant_name: str | None = None
+    location: str | None = None
+    coordinates: str | None = None
+    web: str | None = None
+    description: str | None = None
+    unidentified: bool = False
+
+
 class TransactionTag(SQLModel, table=True):
     __tablename__ = "transaction_tags"
 
@@ -135,6 +184,7 @@ class Transaction(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     account_id: int | None = Field(default=None, foreign_key="accounts.id", index=True)
+    business_id: int | None = Field(default=None, foreign_key="businesses.id", index=True)
     project_id: int | None = Field(default=None, foreign_key="project.id", index=True)
     purchased_at: NaiveDatetime
     settled_at: NaiveDatetime | None = None
@@ -151,6 +201,7 @@ class TransactionRead(BaseModel):
 
     id: int
     account_id: int | None = None
+    business_id: int | None = None
     project_id: int | None = None
     purchased_at: NaiveDatetime
     settled_at: NaiveDatetime | None = None

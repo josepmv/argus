@@ -1,4 +1,4 @@
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 from sqlalchemy import text
@@ -26,7 +26,11 @@ engine = create_db_engine()
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "project": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
     "tag": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
-    "transactions": (("project_id", "INTEGER"),),
+    "businesses": (("merchant_name", "VARCHAR"), ("unidentified", "BOOLEAN NOT NULL DEFAULT 0")),
+    "transactions": (
+        ("business_id", "INTEGER REFERENCES businesses(id)"),
+        ("project_id", "INTEGER"),
+    ),
 }
 
 
@@ -55,3 +59,7 @@ def init_db(db_engine=None) -> None:
 def get_session() -> Generator[Session, None, None]:
     with Session(engine) as session:
         yield session
+
+
+def get_session_factory() -> Callable[[], Session]:
+    return lambda: Session(engine)

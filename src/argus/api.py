@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import TypeVar
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
@@ -15,7 +16,11 @@ from argus.classification import (
     classify_transaction,
     identify_business,
 )
-from argus.db import get_session
+from argus.classification.business_service import (
+    BusinessIdentificationJobManager,
+    BusinessIdentificationStatus,
+)
+from argus.db import get_session, get_session_factory
 from argus.importers import IMPORTERS, get_importer
 from argus.importers.base import ImportFileError
 from argus.models import (
@@ -25,6 +30,10 @@ from argus.models import (
     AccountUpdate,
     AskRequest,
     AskResponse,
+    Business,
+    BusinessCreate,
+    BusinessRead,
+    BusinessUpdate,
     ImporterInfo,
     ImportResult,
     Project,
@@ -42,6 +51,12 @@ from argus.models import (
 )
 
 router = APIRouter(prefix="/api", tags=["api"])
+
+_business_job_manager = BusinessIdentificationJobManager()
+
+
+def get_business_job_manager() -> BusinessIdentificationJobManager:
+    return _business_job_manager
 
 NamedModel = TypeVar("NamedModel", Project, Tag, Account)
 
@@ -349,6 +364,7 @@ def _serialize_transaction(tx: Transaction) -> TransactionRead:
     return TransactionRead(
         id=tx.id,  # type: ignore[arg-type]
         account_id=tx.account_id,
+        business_id=tx.business_id,
         project_id=tx.project_id,
         purchased_at=tx.purchased_at,
         settled_at=tx.settled_at,
@@ -503,3 +519,123 @@ async def classify_endpoint(
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Transaction classification failed: {exc}") from exc
+
+
+# --- Businesses & Admin ---
+
+
+def _get_business_or_404(session: Session, business_id: int) -> Business:
+    business = session.get(Business, business_id)
+    if business is None:
+        raise HTTPException(status_code=404, detail="Business not found")
+    return business
+
+
+def _ensure_unique_business_name(session: Session, name: str, exclude_id: int | None = None) -> None:
+    statement = select(Business).where(Business.business_name == name)
+    if exclude_id is not None:
+        statement = statement.where(Business.id != exclude_id)
+    if session.exec(statement).first() is not None:
+        raise HTTPException(status_code=409, detail=f"Business '{name}' already exists")
+
+
+@router.get("/businesses", response_model=list[BusinessRead])
+def list_businesses(session: Session = Depends(get_session)) -> list[Business]:
+    statement = select(Business).order_by(Business.unidentified.desc(), func.lower(Business.business_name), Business.id)
+    return list(session.exec(statement).all())
+
+
+@router.post("/businesses", response_model=BusinessRead, status_code=status.HTTP_201_CREATED)
+def create_business(payload: BusinessCreate, session: Session = Depends(get_session)) -> Business:
+    name = _normalize_name(payload.business_name, "Business")
+    _ensure_unique_business_name(session, name)
+    business = Business(
+        business_name=name,
+        location=_normalize_optional_text(payload.location),
+        coordinates=_normalize_optional_text(payload.coordinates),
+        web=_normalize_optional_text(payload.web),
+        description=_normalize_optional_text(payload.description),
+        unidentified=payload.unidentified,
+    )
+    session.add(business)
+    _commit_or_409(session, name, "Business")
+    session.refresh(business)
+    return business
+
+
+@router.get("/businesses/{business_id}", response_model=BusinessRead)
+def get_business(business_id: int, session: Session = Depends(get_session)) -> Business:
+    return _get_business_or_404(session, business_id)
+
+
+@router.patch("/businesses/{business_id}", response_model=BusinessRead)
+def update_business(
+    business_id: int,
+    payload: BusinessUpdate,
+    session: Session = Depends(get_session),
+) -> Business:
+    business = _get_business_or_404(session, business_id)
+    fields = payload.model_fields_set
+    if "business_name" in fields:
+        name = _normalize_name(payload.business_name, "Business")
+        _ensure_unique_business_name(session, name, exclude_id=business_id)
+        business.business_name = name
+    if "location" in fields:
+        business.location = _normalize_optional_text(payload.location)
+    if "coordinates" in fields:
+        business.coordinates = _normalize_optional_text(payload.coordinates)
+    if "web" in fields:
+        business.web = _normalize_optional_text(payload.web)
+    if "description" in fields:
+        business.description = _normalize_optional_text(payload.description)
+    if "unidentified" in fields and payload.unidentified is not None:
+        business.unidentified = payload.unidentified
+    session.add(business)
+    _commit_or_409(session, business.business_name, "Business")
+    session.refresh(business)
+    return business
+
+
+@router.delete("/businesses/{business_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_business(business_id: int, session: Session = Depends(get_session)) -> Response:
+    business = _get_business_or_404(session, business_id)
+    tx_count = session.exec(
+        select(func.count()).select_from(Transaction).where(Transaction.business_id == business_id)
+    ).one()
+    if tx_count:
+        raise HTTPException(status_code=409, detail=f"Business has {tx_count} transactions")
+    session.delete(business)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/admin/business-identification/status", response_model=BusinessIdentificationStatus)
+def get_business_identification_status(
+    session: Session = Depends(get_session),
+    manager: BusinessIdentificationJobManager = Depends(get_business_job_manager),
+) -> BusinessIdentificationStatus:
+    return manager.get_status(session)
+
+
+@router.post(
+    "/admin/business-identification/start",
+    response_model=BusinessIdentificationStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_business_identification(
+    session: Session = Depends(get_session),
+    session_factory: Callable[[], Session] = Depends(get_session_factory),
+    manager: BusinessIdentificationJobManager = Depends(get_business_job_manager),
+) -> BusinessIdentificationStatus:
+    if not manager.start(session_factory):
+        raise HTTPException(status_code=409, detail="Business identification job is already running")
+    return manager.get_status(session)
+
+
+@router.post("/admin/business-identification/cancel", response_model=BusinessIdentificationStatus)
+async def cancel_business_identification(
+    session: Session = Depends(get_session),
+    manager: BusinessIdentificationJobManager = Depends(get_business_job_manager),
+) -> BusinessIdentificationStatus:
+    manager.cancel()
+    return manager.get_status(session)
