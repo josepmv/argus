@@ -14,17 +14,34 @@ You have a `web_search` tool and may issue multiple refined queries when merchan
 are abbreviated, cryptic, or include payment processor prefixes (e.g., "SQ *", "PAYPAL *",
 store numbers, or city codes).
 
-Guidelines:
+Search guidelines:
+- First search for the merchant name alone. Do not add words like "merchant" or guess a
+  category (restaurant, shop, ...) that the name does not suggest.
 - Use any provided location or coordinates to disambiguate local businesses.
 - If the first search is ambiguous, refine your query (for example by stripping processor
   prefixes or adding the city/address).
-- When you identify the business with reasonable confidence, return `identified=True` with:
+- Stop searching as soon as you have found the business's official website.
+- For chains with many stores, do not look for a headquarters or a specific store; leave
+  `location` empty unless a location hint was given.
+- Do not look up coordinates.
+
+When you identify the business with reasonable confidence, return `identified=true` with:
   - `business_name`: clean official business name
   - `location`: completed address, city, and country if found (or preserve the input location)
-  - `coordinates`: latitude/longitude string if found (or preserve the input coordinates)
   - `web`: official website URL if found
   - `description`: a concise paragraph describing what the business is and what it sells/offers
-- If you cannot reliably identify the business, return `identified=False` and `business=None`.
+If you cannot reliably identify the business, return `identified=false` and `business=null`.
+If the results show different businesses with the same name and nothing in the transaction
+tells them apart, do not mix their details (name, location, website, description from
+different businesses); return `identified=false` and `business=null`.
+
+Output rules (mandatory):
+- When done, you MUST call the `final_result` tool. Never answer in plain text or Markdown.
+- `business` must be a JSON object, not a string. Correct:
+  {"identified": true, "business": {"business_name": "...", "description": "..."}}
+  Wrong: {"identified": true, "business": "{\\"business_name\\": ...}"}
+- If unsure, call `final_result` with {"identified": false, "business": null}.
+- Keep your reasoning brief.
 """
 
 

@@ -4,7 +4,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, NaiveDatetime, field_validator
 from sqlalchemy import Column, String, UniqueConstraint
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field, Relationship, SQLModel
 
 from argus.config import settings
 
@@ -167,6 +167,13 @@ class BusinessRead(BaseModel):
     unidentified: bool = False
 
 
+class TransactionTag(SQLModel, table=True):
+    __tablename__ = "transaction_tags"
+
+    transaction_id: int = Field(foreign_key="transactions.id", primary_key=True)
+    tag_id: int = Field(foreign_key="tag.id", primary_key=True)
+
+
 class Transaction(SQLModel, table=True):
     """A card or account movement. Parsers return unsaved instances (no id, no account_id)."""
 
@@ -178,11 +185,36 @@ class Transaction(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     account_id: int | None = Field(default=None, foreign_key="accounts.id", index=True)
     business_id: int | None = Field(default=None, foreign_key="businesses.id", index=True)
+    project_id: int | None = Field(default=None, foreign_key="project.id", index=True)
     purchased_at: NaiveDatetime
     settled_at: NaiveDatetime | None = None
     description: str
     amount: Decimal = Field(max_digits=12, decimal_places=2)
     fee: Decimal = Field(default=Decimal("0"), max_digits=12, decimal_places=2)
+
+    project: Project | None = Relationship()
+    tags: list[Tag] = Relationship(link_model=TransactionTag)
+
+
+class TransactionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    account_id: int | None = None
+    business_id: int | None = None
+    project_id: int | None = None
+    purchased_at: NaiveDatetime
+    settled_at: NaiveDatetime | None = None
+    description: str
+    amount: Decimal
+    fee: Decimal
+    project: ProjectRead | None = None
+    tags: list[TagRead] = Field(default_factory=list)
+
+
+class TransactionUpdate(BaseModel):
+    project_id: int | None = None
+    tag_ids: list[int] | None = None
 
 
 class ImportResult(BaseModel):

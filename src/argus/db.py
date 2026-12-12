@@ -27,7 +27,10 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "project": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
     "tag": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
     "businesses": (("merchant_name", "VARCHAR"), ("unidentified", "BOOLEAN NOT NULL DEFAULT 0")),
-    "transactions": (("business_id", "INTEGER REFERENCES businesses(id)"),),
+    "transactions": (
+        ("business_id", "INTEGER REFERENCES businesses(id)"),
+        ("project_id", "INTEGER"),
+    ),
 }
 
 

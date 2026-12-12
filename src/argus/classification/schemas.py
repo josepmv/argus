@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from decimal import Decimal
 
@@ -59,6 +60,20 @@ class IdentifiedBusiness(BaseModel):
 class BusinessIdentificationResult(BaseModel):
     identified: bool
     business: IdentifiedBusiness | None = None
+
+    @field_validator("business", mode="before")
+    @classmethod
+    def _parse_json_string_business(cls, value: object) -> object:
+        # Small models sometimes send the nested object as a JSON-encoded string.
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped or stripped == "null":
+                return None
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError:
+                return value  # let normal validation report the type error
+        return value
 
     @model_validator(mode="after")
     def _validate_consistency(self) -> "BusinessIdentificationResult":
