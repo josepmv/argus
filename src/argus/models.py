@@ -10,14 +10,20 @@ class Project(SQLModel, table=True):
     name: str = Field(
         sa_column=Column(String(collation="NOCASE"), unique=True, index=True, nullable=False),
     )
+    description: str | None = Field(default=None)
+    assign_rules: str | None = Field(default=None)
 
 
 class ProjectCreate(BaseModel):
     name: str
+    description: str | None = None
+    assign_rules: str | None = None
 
 
 class ProjectUpdate(BaseModel):
-    name: str
+    name: str | None = None
+    description: str | None = None
+    assign_rules: str | None = None
 
 
 class ProjectRead(BaseModel):
@@ -25,6 +31,8 @@ class ProjectRead(BaseModel):
 
     id: int
     name: str
+    description: str | None = None
+    assign_rules: str | None = None
 
 
 class Tag(SQLModel, table=True):
@@ -32,14 +40,20 @@ class Tag(SQLModel, table=True):
     name: str = Field(
         sa_column=Column(String(collation="NOCASE"), unique=True, index=True, nullable=False),
     )
+    description: str | None = Field(default=None)
+    assign_rules: str | None = Field(default=None)
 
 
 class TagCreate(BaseModel):
     name: str
+    description: str | None = None
+    assign_rules: str | None = None
 
 
 class TagUpdate(BaseModel):
-    name: str
+    name: str | None = None
+    description: str | None = None
+    assign_rules: str | None = None
 
 
 class TagRead(BaseModel):
@@ -47,6 +61,8 @@ class TagRead(BaseModel):
 
     id: int
     name: str
+    description: str | None = None
+    assign_rules: str | None = None
 
 
 class AskRequest(BaseModel):

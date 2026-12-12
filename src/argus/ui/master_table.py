@@ -10,11 +10,22 @@ async def render_master_table_page(*, active: str, title: str, singular: str, en
     with ui.column().classes("w-full max-w-2xl mx-auto p-6 gap-4"):
         ui.label(title).classes("text-2xl font-bold")
 
-        def open_edit_dialog(item_id: int, current_name: str) -> None:
+        def open_edit_dialog(
+            item_id: int,
+            current_name: str,
+            current_description: str | None = None,
+            current_assign_rules: str | None = None,
+        ) -> None:
             saving = False
             with ui.dialog() as dialog, ui.card().classes("w-96"):
-                ui.label(f"Rename {singular}").classes("text-lg font-semibold")
+                ui.label(f"Edit {singular}").classes("text-lg font-semibold")
                 name_input = ui.input("Name", value=current_name).props("autofocus").classes("w-full")
+                description_input = ui.textarea(
+                    "Description (optional)", value=current_description or ""
+                ).classes("w-full")
+                rules_input = ui.textarea(
+                    "Assign rules (optional)", value=current_assign_rules or ""
+                ).classes("w-full")
 
                 async def save() -> None:
                     nonlocal saving
@@ -27,7 +38,15 @@ async def render_master_table_page(*, active: str, title: str, singular: str, en
                     saving = True
                     save_btn.disable()
                     try:
-                        await api_request("PATCH", f"{endpoint}/{item_id}", json={"name": new_name})
+                        await api_request(
+                            "PATCH",
+                            f"{endpoint}/{item_id}",
+                            json={
+                                "name": new_name,
+                                "description": description_input.value or None,
+                                "assign_rules": rules_input.value or None,
+                            },
+                        )
                         dialog.close()
                         await items_list.refresh()
                         ui.notify(f"{singular} updated", type="positive")
@@ -91,13 +110,22 @@ async def render_master_table_page(*, active: str, title: str, singular: str, en
                 for item in items:
                     item_id = item["id"]
                     item_name = item["name"]
+                    item_description = item.get("description")
+                    item_assign_rules = item.get("assign_rules")
                     with ui.row().classes("w-full items-center justify-between px-4 py-2.5"):
-                        ui.label(item_name).classes("text-base")
+                        with ui.column().classes("gap-0.5"):
+                            ui.label(item_name).classes("text-base")
+                            if item_description:
+                                ui.label(item_description).classes("text-sm text-gray-600")
+                            if item_assign_rules:
+                                ui.label(f"Rules: {item_assign_rules}").classes("text-xs text-gray-500")
                         with ui.row().classes("items-center gap-1"):
                             ui.button(
                                 icon="edit",
-                                on_click=lambda _e, iid=item_id, name=item_name: open_edit_dialog(iid, name),
-                            ).props("flat round dense").tooltip(f"Rename {singular.lower()}")
+                                on_click=lambda _e, iid=item_id, name=item_name, desc=item_description, rules=item_assign_rules: open_edit_dialog(
+                                    iid, name, desc, rules
+                                ),
+                            ).props("flat round dense").tooltip(f"Edit {singular.lower()}")
                             ui.button(
                                 icon="delete",
                                 color="negative",
