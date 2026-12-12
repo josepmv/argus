@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import TypeVar
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
@@ -14,7 +15,11 @@ from argus.classification import (
     classify_transaction,
     identify_business,
 )
-from argus.db import get_session
+from argus.classification.business_service import (
+    BusinessIdentificationJobManager,
+    BusinessIdentificationStatus,
+)
+from argus.db import get_session, get_session_factory
 from argus.importers import IMPORTERS, get_importer
 from argus.importers.base import ImportFileError
 from argus.models import (
@@ -24,6 +29,8 @@ from argus.models import (
     AccountUpdate,
     AskRequest,
     AskResponse,
+    Business,
+    BusinessRead,
     ImporterInfo,
     ImportResult,
     Project,
@@ -38,6 +45,12 @@ from argus.models import (
 )
 
 router = APIRouter(prefix="/api", tags=["api"])
+
+_business_job_manager = BusinessIdentificationJobManager()
+
+
+def get_business_job_manager() -> BusinessIdentificationJobManager:
+    return _business_job_manager
 
 NamedModel = TypeVar("NamedModel", Project, Tag, Account)
 
@@ -420,3 +433,43 @@ async def classify_endpoint(
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Transaction classification failed: {exc}") from exc
+
+
+# --- Businesses & Admin ---
+
+
+@router.get("/businesses", response_model=list[BusinessRead])
+def list_businesses(session: Session = Depends(get_session)) -> list[Business]:
+    return list(session.exec(select(Business).order_by(Business.id, func.lower(Business.business_name))).all())
+
+
+@router.get("/admin/business-identification/status", response_model=BusinessIdentificationStatus)
+def get_business_identification_status(
+    session: Session = Depends(get_session),
+    manager: BusinessIdentificationJobManager = Depends(get_business_job_manager),
+) -> BusinessIdentificationStatus:
+    return manager.get_status(session)
+
+
+@router.post(
+    "/admin/business-identification/start",
+    response_model=BusinessIdentificationStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_business_identification(
+    session: Session = Depends(get_session),
+    session_factory: Callable[[], Session] = Depends(get_session_factory),
+    manager: BusinessIdentificationJobManager = Depends(get_business_job_manager),
+) -> BusinessIdentificationStatus:
+    if not manager.start(session_factory):
+        raise HTTPException(status_code=409, detail="Business identification job is already running")
+    return manager.get_status(session)
+
+
+@router.post("/admin/business-identification/cancel", response_model=BusinessIdentificationStatus)
+async def cancel_business_identification(
+    session: Session = Depends(get_session),
+    manager: BusinessIdentificationJobManager = Depends(get_business_job_manager),
+) -> BusinessIdentificationStatus:
+    manager.cancel()
+    return manager.get_status(session)

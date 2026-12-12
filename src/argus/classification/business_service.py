@@ -217,3 +217,111 @@ async def run_business_identification(
     progress.current_merchant = None
     emit()
     return progress
+
+
+JobState = Literal["idle", "running", "completed", "cancelled", "failed"]
+
+
+class BusinessSummaryCounts(BaseModel):
+    total_transactions: int = 0
+    pending_transactions: int = 0
+    identified_transactions: int = 0
+    unidentified_transactions: int = 0
+    known_businesses: int = 0
+
+
+class BusinessIdentificationStatus(BaseModel):
+    state: JobState = "idle"
+    progress: BusinessIdentificationProgress = Field(default_factory=BusinessIdentificationProgress)
+    summary: BusinessSummaryCounts = Field(default_factory=BusinessSummaryCounts)
+    error: str | None = None
+
+
+def get_business_summary(session: Session) -> BusinessSummaryCounts:
+    total_txs = session.exec(select(func.count()).select_from(Transaction)).one()
+    pending_txs = session.exec(
+        select(func.count()).select_from(Transaction).where(Transaction.business_id.is_(None))
+    ).one()
+    unidentified_txs = session.exec(
+        select(func.count())
+        .select_from(Transaction)
+        .where(Transaction.business_id == UNKNOWN_BUSINESS_ID)
+    ).one()
+    identified_txs = session.exec(
+        select(func.count())
+        .select_from(Transaction)
+        .where(Transaction.business_id.is_not(None), Transaction.business_id != UNKNOWN_BUSINESS_ID)
+    ).one()
+    known_businesses = session.exec(
+        select(func.count()).select_from(Business).where(Business.id != UNKNOWN_BUSINESS_ID)
+    ).one()
+    return BusinessSummaryCounts(
+        total_transactions=total_txs,
+        pending_transactions=pending_txs,
+        identified_transactions=identified_txs,
+        unidentified_transactions=unidentified_txs,
+        known_businesses=known_businesses,
+    )
+
+
+class BusinessIdentificationJobManager:
+    def __init__(self, identify_fn: IdentifyFn | None = None) -> None:
+        self._identify_fn = identify_fn
+        self._state: JobState = "idle"
+        self._progress = BusinessIdentificationProgress()
+        self._error: str | None = None
+        self._cancel_event: asyncio.Event | None = None
+        self._task: asyncio.Task[None] | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def start(self, session_factory: Callable[[], Session]) -> bool:
+        if self.is_running:
+            return False
+        self._state = "running"
+        self._progress = BusinessIdentificationProgress()
+        self._error = None
+        self._cancel_event = asyncio.Event()
+        self._task = asyncio.create_task(self._run(session_factory))
+        return True
+
+    async def _run(self, session_factory: Callable[[], Session]) -> None:
+        assert self._cancel_event is not None
+
+        def on_progress(snapshot: BusinessIdentificationProgress) -> None:
+            self._progress = snapshot
+
+        try:
+            self._progress = await run_business_identification(
+                session_factory,
+                identify_fn=self._identify_fn,
+                on_progress=on_progress,
+                cancel_event=self._cancel_event,
+            )
+            self._state = "cancelled" if self._cancel_event.is_set() else "completed"
+        except Exception as exc:
+            self._error = str(exc)
+            self._state = "failed"
+
+    def cancel(self) -> bool:
+        if not self.is_running or self._cancel_event is None:
+            return False
+        self._cancel_event.set()
+        return True
+
+    def get_status(self, session: Session) -> BusinessIdentificationStatus:
+        return BusinessIdentificationStatus(
+            state=self._state,
+            progress=self._progress.model_copy(deep=True),
+            summary=get_business_summary(session),
+            error=self._error,
+        )
+
+    def reset(self) -> None:
+        self._state = "idle"
+        self._progress = BusinessIdentificationProgress()
+        self._error = None
+        self._cancel_event = None
+        self._task = None
