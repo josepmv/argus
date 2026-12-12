@@ -135,7 +135,7 @@ async def test_transient_error_leaves_pending_and_continues():
     with factory() as s:
         flaky = s.exec(select(Transaction).where(Transaction.description == "Flaky Merchant")).one()
         assert flaky.business_id is None
-        flaky_lookup = s.exec(select(BusinessLookup).where(BusinessLookup.merchant_name == "Flaky Merchant")).first()
+        flaky_lookup = s.exec(select(BusinessLookup).where(BusinessLookup.merchant_name == "flaky merchant")).first()
         assert flaky_lookup is None
 
 
@@ -212,9 +212,9 @@ async def test_unicode_uppercase_merchant_and_business_name_cache_and_dedupe():
     assert p1.newly_identified == 2
     assert p1.updated_transactions == 2
 
-    # Run 2: repeat exact Unicode merchant (must hit cache) + second alias resolving to same Unicode business name
+    # Run 2: repeat Unicode merchant in different casing (must hit cache) + second alias resolving to same Unicode business name
     with factory() as s:
-        _add_tx(s, "CAFÉ CENTRAL", 3)
+        _add_tx(s, "  café central ", 3)
         _add_tx(s, "el corte inglés #2", 4)
         s.commit()
 
@@ -228,6 +228,8 @@ async def test_unicode_uppercase_merchant_and_business_name_cache_and_dedupe():
 
     with factory() as s:
         businesses = [b for b in s.exec(select(Business)).all() if b.id != UNKNOWN_BUSINESS_ID]
+        lookups = {l.merchant_name for l in s.exec(select(BusinessLookup)).all()}
         assert len(businesses) == 2
+        assert lookups == {"café central", "el corte inglés #1", "el corte inglés #2"}
         txs = list(s.exec(select(Transaction)).all())
         assert all(tx.business_id is not None for tx in txs)
