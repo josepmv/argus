@@ -2,6 +2,7 @@ import asyncio
 from typing import Protocol
 
 from ddgs import DDGS
+from ddgs.exceptions import DDGSException
 from pydantic import BaseModel
 
 
@@ -30,4 +31,9 @@ class DuckDuckGoSearchProvider:
 
     @staticmethod
     def _sync_search(query: str, max_results: int) -> list[dict]:
-        return list(DDGS().text(query, max_results=max_results) or [])
+        try:
+            return list(DDGS().text(query, max_results=max_results) or [])
+        except DDGSException as exc:
+            if "no results" in str(exc).lower():
+                return []
+            raise

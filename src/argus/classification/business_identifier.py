@@ -113,14 +113,27 @@ async def identify_business(
             return f"Search failed: {exc}"
         return _format_results(results)
 
+    cleaned_location = location.strip() if location and location.strip() else None
+    cleaned_coordinates = coordinates.strip() if coordinates and coordinates.strip() else None
     prompt = _build_prompt(
         cleaned_merchant,
-        location.strip() if location and location.strip() else None,
-        coordinates.strip() if coordinates and coordinates.strip() else None,
+        cleaned_location,
+        cleaned_coordinates,
     )
     run_result = await agent.run(
         prompt,
         deps=deps,
         usage_limits=UsageLimits(request_limit=settings.agent_request_limit),
     )
-    return run_result.output
+    output = run_result.output
+    if output.identified and output.business is not None:
+        updates: dict[str, str] = {}
+        if output.business.location is None and cleaned_location is not None:
+            updates["location"] = cleaned_location
+        if output.business.coordinates is None and cleaned_coordinates is not None:
+            updates["coordinates"] = cleaned_coordinates
+        if updates:
+            output = output.model_copy(
+                update={"business": output.business.model_copy(update=updates)}
+            )
+    return output

@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from argus.models import ProjectRead, TagRead
 
@@ -42,6 +42,14 @@ class IdentifiedBusiness(BaseModel):
     web: str | None = None
     description: str
 
+    @field_validator("business_name", "description")
+    @classmethod
+    def _validate_non_empty(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("field cannot be empty")
+        return stripped
+
     @field_validator("location", "coordinates", "web")
     @classmethod
     def _normalize_optional(cls, value: str | None) -> str | None:
@@ -51,6 +59,14 @@ class IdentifiedBusiness(BaseModel):
 class BusinessIdentificationResult(BaseModel):
     identified: bool
     business: IdentifiedBusiness | None = None
+
+    @model_validator(mode="after")
+    def _validate_consistency(self) -> "BusinessIdentificationResult":
+        if self.identified and self.business is None:
+            raise ValueError("business must be provided when identified is True")
+        if not self.identified and self.business is not None:
+            raise ValueError("business must be None when identified is False")
+        return self
 
 
 class ClassificationResult(BaseModel):

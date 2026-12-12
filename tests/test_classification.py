@@ -591,3 +591,67 @@ def test_classify_endpoint_blank_merchant_returns_422(api_client: TestClient) ->
         },
     )
     assert resp.status_code == 422
+
+
+def test_business_identification_result_enforces_invariant() -> None:
+    biz = IdentifiedBusiness(
+        business_name="La Mar",
+        description="Seafood restaurant.",
+    )
+    with pytest.raises(ValidationError):
+        BusinessIdentificationResult(identified=True, business=None)
+    with pytest.raises(ValidationError):
+        BusinessIdentificationResult(identified=False, business=biz)
+    with pytest.raises(ValidationError):
+        IdentifiedBusiness(business_name="   ", description="Valid description.")
+    with pytest.raises(ValidationError):
+        IdentifiedBusiness(business_name="La Mar", description="   ")
+
+
+def test_identify_business_preserves_caller_location_and_coordinates() -> None:
+    provider = FakeSearchProvider()
+
+    def fake_llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    "final_result",
+                    {
+                        "identified": True,
+                        "business": {
+                            "business_name": "La Mar",
+                            "location": None,
+                            "coordinates": None,
+                            "web": "https://lamar.example.com",
+                            "description": "Seafood restaurant.",
+                        },
+                    },
+                )
+            ]
+        )
+
+    result = asyncio.run(
+        identify_business(
+            "LA MAR",
+            location="  Barcelona, Spain  ",
+            coordinates="  41.3851, 2.1734  ",
+            search_provider=provider,
+            model=FunctionModel(fake_llm),
+        )
+    )
+    assert result.identified is True
+    assert result.business is not None
+    assert result.business.location == "Barcelona, Spain"
+    assert result.business.coordinates == "41.3851, 2.1734"
+
+
+def test_duckduckgo_provider_returns_empty_list_on_no_results_exception(monkeypatch) -> None:
+    from ddgs.exceptions import DDGSException
+
+    class EmptyDDGS:
+        def text(self, query: str, max_results: int = 5):
+            raise DDGSException("No results found.")
+
+    monkeypatch.setattr("argus.classification.search.DDGS", EmptyDDGS)
+    provider = DuckDuckGoSearchProvider()
+    assert asyncio.run(provider.search("nonexistent xyzzy 99999")) == []
