@@ -183,3 +183,51 @@ async def test_cancellation_stops_cleanly_between_merchants():
     progress = await run_business_identification(factory, identify_fn=fake_identify, cancel_event=cancel)
     assert progress.processed_merchants == 1
     assert progress.updated_transactions == 1
+
+
+@pytest.mark.anyio
+async def test_unicode_uppercase_merchant_and_business_name_cache_and_dedupe():
+    _, factory = _make_factory()
+    with factory() as s:
+        _add_tx(s, "CAFÉ CENTRAL", 1)
+        _add_tx(s, "EL CORTE INGLÉS #1", 2)
+        s.commit()
+
+    calls: list[str] = []
+
+    async def fake_identify(merchant_name: str) -> BusinessIdentificationResult:
+        calls.append(merchant_name)
+        if "CAFÉ" in merchant_name.upper():
+            return BusinessIdentificationResult(
+                identified=True,
+                business=IdentifiedBusiness(business_name="CAFÉ CENTRAL", description="Cafe"),
+            )
+        return BusinessIdentificationResult(
+            identified=True,
+            business=IdentifiedBusiness(business_name="EL CORTE INGLÉS", description="Department store"),
+        )
+
+    p1 = await run_business_identification(factory, identify_fn=fake_identify)
+    assert p1.errors == 0
+    assert p1.newly_identified == 2
+    assert p1.updated_transactions == 2
+
+    # Run 2: repeat exact Unicode merchant (must hit cache) + second alias resolving to same Unicode business name
+    with factory() as s:
+        _add_tx(s, "CAFÉ CENTRAL", 3)
+        _add_tx(s, "el corte inglés #2", 4)
+        s.commit()
+
+    calls.clear()
+    p2 = await run_business_identification(factory, identify_fn=fake_identify)
+    assert p2.errors == 0
+    assert calls == ["el corte inglés #2"]
+    assert p2.cache_hits == 1
+    assert p2.newly_identified == 1
+    assert p2.updated_transactions == 2
+
+    with factory() as s:
+        businesses = [b for b in s.exec(select(Business)).all() if b.id != UNKNOWN_BUSINESS_ID]
+        assert len(businesses) == 2
+        txs = list(s.exec(select(Transaction)).all())
+        assert all(tx.business_id is not None for tx in txs)

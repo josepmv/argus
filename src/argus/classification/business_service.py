@@ -50,6 +50,25 @@ def _update_pending_transactions(session: Session, tx_ids: list[int], business_i
     return len(txs)
 
 
+def _normalize_key(value: str) -> str:
+    return value.strip().casefold()
+
+
+def _find_lookup_ci(session: Session, key: str) -> BusinessLookup | None:
+    for lookup in session.exec(select(BusinessLookup)).all():
+        if _normalize_key(lookup.merchant_name) == key:
+            return lookup
+    return None
+
+
+def _find_business_ci(session: Session, business_name: str) -> Business | None:
+    target = _normalize_key(business_name)
+    for business in session.exec(select(Business)).all():
+        if _normalize_key(business.business_name) == target:
+            return business
+    return None
+
+
 def _collect_pending_groups(session: Session) -> list[tuple[str, str, list[int]]]:
     pending = session.exec(
         select(Transaction.id, Transaction.description)
@@ -64,7 +83,7 @@ def _collect_pending_groups(session: Session) -> list[tuple[str, str, list[int]]
         cleaned = (raw_desc or "").strip()
         if not cleaned:
             continue
-        key = cleaned.lower()
+        key = _normalize_key(cleaned)
         if key not in grouped:
             grouped[key] = (cleaned, [])
         grouped[key][1].append(tx_id)
@@ -106,9 +125,7 @@ async def run_business_identification(
         cached_business_id: int | None = None
         cached_business_name: str | None = None
         with session_factory() as session:
-            lookup = session.exec(
-                select(BusinessLookup).where(func.lower(BusinessLookup.merchant_name) == key)
-            ).first()
+            lookup = _find_lookup_ci(session, key)
             if lookup is not None:
                 cached_business_id = lookup.business_id
                 biz = session.get(Business, cached_business_id)
@@ -151,11 +168,7 @@ async def run_business_identification(
             try:
                 if result.identified and result.business is not None:
                     identified = result.business
-                    business = session.exec(
-                        select(Business).where(
-                            func.lower(Business.business_name) == identified.business_name.lower()
-                        )
-                    ).first()
+                    business = _find_business_ci(session, identified.business_name)
                     if business is None:
                         business = Business(
                             business_name=identified.business_name,
@@ -177,9 +190,7 @@ async def run_business_identification(
                     target_business_name = UNKNOWN_BUSINESS_NAME
                     outcome_kind = "unidentified"
 
-                existing_lookup = session.exec(
-                    select(BusinessLookup).where(func.lower(BusinessLookup.merchant_name) == key)
-                ).first()
+                existing_lookup = _find_lookup_ci(session, key)
                 if existing_lookup is None:
                     session.add(BusinessLookup(merchant_name=merchant_name, business_id=target_business_id))
 
