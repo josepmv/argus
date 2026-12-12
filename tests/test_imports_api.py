@@ -1,7 +1,9 @@
 from pathlib import Path
 
-SAMPLE = (Path(__file__).parent / "fixtures" / "revolut_credit_card.csv").read_bytes()
+SAMPLE = (Path(__file__).parent / "fixtures" / "revolut_without_state.csv").read_bytes()
+WITH_STATE_SAMPLE = (Path(__file__).parent / "fixtures" / "revolut_with_state.csv").read_bytes()
 ACC = {"name": "Revolut Credit Card", "bank": "Revolut", "kind": "credit_card"}
+CURRENT_ACC = {"name": "Revolut Current", "bank": "Revolut", "kind": "bank_account"}
 
 
 def upload(client, path, account_id, content=SAMPLE, importer="revolut_csv"):
@@ -54,3 +56,19 @@ def test_import_errors(client):
 
 def test_list_importers(client):
     assert client.get("/api/importers").json() == [{"name": "revolut_csv", "label": "Revolut (CSV)"}]
+
+
+def test_import_with_state_csv(client):
+    acc = client.post("/api/accounts", json=CURRENT_ACC).json()
+    first = upload(client, "/api/imports", acc["id"], content=WITH_STATE_SAMPLE).json()
+    assert (first["imported"], first["duplicates"], first["skipped"]) == (4, 0, 2)
+    rows = client.get(f"/api/transactions?account_id={acc['id']}").json()
+    assert [t["description"] for t in rows] == [
+        "To EUR Savings Vault",
+        "Meadow Coffee",
+        "Money added via instant transfer",
+        "Transfer to Alex Morgan",
+    ]
+    second = upload(client, "/api/imports", acc["id"], content=WITH_STATE_SAMPLE).json()
+    assert (second["imported"], second["duplicates"], second["skipped"]) == (0, 4, 2)
+
