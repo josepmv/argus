@@ -57,15 +57,18 @@ def test_transactions_page_shows_business_column(client, ui_http):
 
     import argus.main as main_module
     from argus.db import get_session_factory
-    from argus.models import UNKNOWN_BUSINESS_ID, Business, Transaction
+    from argus.models import Business, Transaction
 
     acc = client.post("/api/accounts", json=ACC).json()
     factory = main_module.app.dependency_overrides[get_session_factory]()
     with factory() as s:
-        biz = Business(business_name="Decathlon Official", description="Sports")
+        biz = Business(business_name="Decathlon Official", description="Sports", unidentified=False)
+        unk = Business(business_name="Random Person", merchant_name="random person", unidentified=True)
         s.add(biz)
+        s.add(unk)
         s.commit()
         s.refresh(biz)
+        s.refresh(unk)
         s.add(
             Transaction(
                 account_id=acc["id"],
@@ -81,7 +84,7 @@ def test_transactions_page_shows_business_column(client, ui_http):
                 purchased_at=datetime(2026, 3, 2, 10, 0),
                 description="Random Person",
                 amount=Decimal("-15.00"),
-                business_id=UNKNOWN_BUSINESS_ID,
+                business_id=unk.id,
             )
         )
         s.add(
@@ -97,22 +100,26 @@ def test_transactions_page_shows_business_column(client, ui_http):
 
     page = client.get("/transactions").text
     assert "Decathlon Official" in page
-    assert "Unidentified" in page
+    assert "Random Person (Unidentified)" in page
     assert "—" in page
 
 
-def test_businesses_page_renders_and_hides_unknown(client, ui_http):
+def test_businesses_page_renders_identified_and_unidentified(client, ui_http):
     empty = client.get("/businesses")
     assert empty.status_code == 200
     assert "No businesses yet" in empty.text
-    assert "Unidentified" not in empty.text
     assert "Failed to load" not in empty.text
 
     client.post(
         "/api/businesses",
         json={"business_name": "Blue Harbor Cafe", "location": "Barcelona", "description": "Coffee shop"},
     )
+    client.post(
+        "/api/businesses",
+        json={"business_name": "Jesus Munoz Vidal", "unidentified": True},
+    )
     page = client.get("/businesses").text
     assert "Blue Harbor Cafe" in page
     assert "Barcelona" in page
-    assert "Unidentified" not in page
+    assert "Jesus Munoz Vidal" in page
+    assert "Unidentified" in page

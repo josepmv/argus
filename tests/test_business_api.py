@@ -9,7 +9,7 @@ from argus.api import get_business_job_manager
 from argus.classification.business_service import BusinessIdentificationJobManager
 from argus.classification.schemas import BusinessIdentificationResult, IdentifiedBusiness
 from argus.db import get_session_factory
-from argus.models import UNKNOWN_BUSINESS_ID, Transaction
+from argus.models import Transaction
 
 
 def _seed_transactions(descriptions: list[str]) -> None:
@@ -27,18 +27,13 @@ def _seed_transactions(descriptions: list[str]) -> None:
         session.commit()
 
 
-def test_list_businesses_excludes_unknown_by_default_and_includes_when_requested(client):
+def test_list_businesses_empty_initially(client):
     resp = client.get("/api/businesses")
     assert resp.status_code == 200
     assert resp.json() == []
 
-    resp_all = client.get("/api/businesses", params={"include_unknown": "true"})
-    assert resp_all.status_code == 200
-    data = resp_all.json()
-    assert any(b["id"] == UNKNOWN_BUSINESS_ID and b["business_name"] == "Unidentified" for b in data)
 
-
-def test_admin_start_runs_job_and_updates_status_and_businesses(client):
+def test_admin_start_runs_job_and_creates_identified_and_unidentified_businesses(client):
     _seed_transactions(["Decathlon", "Decathlon", "Mystery Person"])
 
     async def fake_identify(merchant_name: str) -> BusinessIdentificationResult:
@@ -72,10 +67,24 @@ def test_admin_start_runs_job_and_updates_status_and_businesses(client):
     assert final["summary"]["unidentified_transactions"] == 1
     assert final["summary"]["known_businesses"] == 1
 
-    businesses = client.get("/api/businesses", params={"include_unknown": "true"}).json()
-    assert {b["business_name"] for b in businesses} == {"Unidentified", "Decathlon"}
-    visible_businesses = client.get("/api/businesses").json()
-    assert [b["business_name"] for b in visible_businesses] == ["Decathlon"]
+    businesses = client.get("/api/businesses").json()
+    by_name = {b["business_name"]: b for b in businesses}
+    assert set(by_name) == {"Decathlon", "Mystery Person"}
+    assert by_name["Decathlon"]["unidentified"] is False
+    assert by_name["Mystery Person"]["unidentified"] is True
+
+    # Manually identify "Mystery Person" via PATCH
+    patched = client.patch(
+        f"/api/businesses/{by_name['Mystery Person']['id']}",
+        json={"business_name": "Local Plumber", "description": "Plumbing service", "unidentified": False},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["unidentified"] is False
+
+    after_manual = client.get("/api/admin/business-identification/status").json()
+    assert after_manual["summary"]["identified_transactions"] == 3
+    assert after_manual["summary"]["unidentified_transactions"] == 0
+    assert after_manual["summary"]["known_businesses"] == 2
 
 
 def test_admin_start_returns_409_while_running_and_cancel_stops(client):
@@ -105,18 +114,7 @@ def test_admin_start_returns_409_while_running_and_cancel_stops(client):
     assert st is not None and st["state"] == "cancelled"
 
 
-def test_business_crud_and_unknown_protection(client):
-    # id=0 sentinel cannot be retrieved, edited, or deleted
-    assert client.get(f"/api/businesses/{UNKNOWN_BUSINESS_ID}").status_code == 404
-    assert (
-        client.patch(f"/api/businesses/{UNKNOWN_BUSINESS_ID}", json={"business_name": "Hacked"}).status_code == 404
-    )
-    assert client.delete(f"/api/businesses/{UNKNOWN_BUSINESS_ID}").status_code == 404
-
-    # Cannot create a business named "Unidentified" (conflicts with id=0)
-    assert client.post("/api/businesses", json={"business_name": "Unidentified"}).status_code == 409
-
-    # Create
+def test_business_crud_and_delete_refused_with_transactions(client):
     created = client.post(
         "/api/businesses",
         json={
@@ -129,10 +127,10 @@ def test_business_crud_and_unknown_protection(client):
     )
     assert created.status_code == 201
     biz = created.json()
-    assert biz["id"] >= 1
     assert biz["business_name"] == "Blue Harbor Cafe"
+    assert biz["unidentified"] is False
 
-    # Duplicate name (case-insensitive) -> 409
+    # Duplicate name -> 409
     assert client.post("/api/businesses", json={"business_name": "blue harbor cafe"}).status_code == 409
 
     # Get & Patch
@@ -143,38 +141,24 @@ def test_business_crud_and_unknown_protection(client):
     )
     assert updated.status_code == 200
     assert updated.json()["business_name"] == "Blue Harbor Roasters"
-    assert updated.json()["location"] == "Madrid, Spain"
     assert updated.json()["description"] == "Specialty coffee shop"
 
-    # Delete unreferenced business succeeds
-    assert client.delete(f"/api/businesses/{biz['id']}").status_code == 204
-    assert client.get(f"/api/businesses/{biz['id']}").status_code == 404
-
-
-def test_delete_business_refused_when_referenced_by_transactions_or_lookups(client):
-    from argus.models import BusinessLookup
-
-    biz = client.post("/api/businesses", json={"business_name": "Decathlon"}).json()
+    # Link a transaction -> DELETE refused with 409
     factory = main_module.app.dependency_overrides[get_session_factory]()
-
-    # Referenced by a lookup -> 409
-    with factory() as session:
-        session.add(BusinessLookup(merchant_name="decathlon", business_id=biz["id"]))
-        session.commit()
-    resp_lookup = client.delete(f"/api/businesses/{biz['id']}")
-    assert resp_lookup.status_code == 409
-
-    # Referenced by a transaction -> 409
     with factory() as session:
         session.add(
             Transaction(
                 account_id=1,
                 purchased_at=datetime(2026, 4, 1, 10, 0),
-                description="Decathlon",
-                amount=Decimal("-30.00"),
+                description="Blue Harbor",
+                amount=Decimal("-10.00"),
                 business_id=biz["id"],
             )
         )
         session.commit()
-    resp_tx = client.delete(f"/api/businesses/{biz['id']}")
-    assert resp_tx.status_code == 409
+    assert client.delete(f"/api/businesses/{biz['id']}").status_code == 409
+
+    # Unreferenced business can be deleted
+    other = client.post("/api/businesses", json={"business_name": "Temp Shop"}).json()
+    assert client.delete(f"/api/businesses/{other['id']}").status_code == 204
+    assert client.get(f"/api/businesses/{other['id']}").status_code == 404

@@ -3,34 +3,37 @@ from sqlmodel import Session, create_engine, select
 from sqlmodel.pool import StaticPool
 
 from argus.db import init_db
-from argus.models import UNKNOWN_BUSINESS_ID, Business, BusinessLookup, Transaction
+from argus.models import Business, Transaction
 
 
 def _mem_engine():
     return create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
 
 
-def test_init_db_seeds_unknown_business_at_id_zero_idempotently():
+def test_init_db_starts_with_empty_businesses_table():
     engine = _mem_engine()
     init_db(engine)
-    init_db(engine)  # idempotent on second call
 
     with Session(engine) as session:
-        unknown = session.get(Business, UNKNOWN_BUSINESS_ID)
-        assert unknown is not None
-        assert unknown.id == 0
-        assert unknown.business_name == "Unidentified"
-
-        real = Business(business_name="Decathlon", description="Sports retailer")
-        session.add(real)
+        assert session.exec(select(Business)).all() == []
+        biz = Business(business_name="Jesus Munoz Vidal", merchant_name="jesus munoz vidal", unidentified=True)
+        session.add(biz)
         session.commit()
-        session.refresh(real)
-        assert real.id is not None and real.id >= 1
+        session.refresh(biz)
+        assert biz.id is not None and biz.id >= 1
+        assert biz.unidentified is True
 
 
-def test_init_db_migrates_existing_transactions_table():
+def test_init_db_migrates_existing_transactions_and_businesses_tables():
     engine = _mem_engine()
     with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE businesses ("
+                "id INTEGER PRIMARY KEY, business_name VARCHAR NOT NULL, "
+                "location VARCHAR, coordinates VARCHAR, web VARCHAR, description VARCHAR)"
+            )
+        )
         conn.execute(
             text(
                 "CREATE TABLE transactions ("
@@ -51,15 +54,7 @@ def test_init_db_migrates_existing_transactions_table():
         tx = session.exec(select(Transaction)).one()
         assert tx.description == "Decathlon"
         assert tx.business_id is None
-        assert session.get(Business, UNKNOWN_BUSINESS_ID) is not None
-
-
-def test_business_lookup_links_to_business():
-    engine = _mem_engine()
-    init_db(engine)
-    with Session(engine) as session:
-        lookup = BusinessLookup(merchant_name="Jesus Munoz Vidal", business_id=UNKNOWN_BUSINESS_ID)
-        session.add(lookup)
+        biz = Business(business_name="Decathlon", merchant_name="decathlon", unidentified=False)
+        session.add(biz)
         session.commit()
-        fetched = session.exec(select(BusinessLookup)).one()
-        assert fetched.business_id == 0
+        assert session.exec(select(Business)).one().unidentified is False

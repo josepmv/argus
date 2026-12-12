@@ -118,11 +118,6 @@ class AccountRead(BaseModel):
     currency: str
 
 
-UNKNOWN_BUSINESS_ID = 0
-UNKNOWN_BUSINESS_NAME = "Unidentified"
-UNKNOWN_BUSINESS_DESCRIPTION = "Business could not be identified"
-
-
 class Business(SQLModel, table=True):
     __tablename__ = "businesses"
 
@@ -130,10 +125,15 @@ class Business(SQLModel, table=True):
     business_name: str = Field(
         sa_column=Column(String(collation="NOCASE"), unique=True, index=True, nullable=False),
     )
+    merchant_name: str | None = Field(
+        default=None,
+        sa_column=Column(String, unique=True, index=True, nullable=True),
+    )
     location: str | None = Field(default=None)
     coordinates: str | None = Field(default=None)
     web: str | None = Field(default=None)
     description: str | None = Field(default=None)
+    unidentified: bool = Field(default=False, index=True)
 
 
 class BusinessCreate(BaseModel):
@@ -142,6 +142,7 @@ class BusinessCreate(BaseModel):
     coordinates: str | None = None
     web: str | None = None
     description: str | None = None
+    unidentified: bool = False
 
 
 class BusinessUpdate(BaseModel):
@@ -150,6 +151,7 @@ class BusinessUpdate(BaseModel):
     coordinates: str | None = None
     web: str | None = None
     description: str | None = None
+    unidentified: bool | None = None
 
 
 class BusinessRead(BaseModel):
@@ -157,20 +159,12 @@ class BusinessRead(BaseModel):
 
     id: int
     business_name: str
+    merchant_name: str | None = None
     location: str | None = None
     coordinates: str | None = None
     web: str | None = None
     description: str | None = None
-
-
-class BusinessLookup(SQLModel, table=True):
-    __tablename__ = "business_lookups"
-
-    id: int | None = Field(default=None, primary_key=True)
-    merchant_name: str = Field(
-        sa_column=Column(String(collation="NOCASE"), unique=True, index=True, nullable=False),
-    )
-    business_id: int = Field(foreign_key="businesses.id", index=True)
+    unidentified: bool = False
 
 
 class Transaction(SQLModel, table=True):

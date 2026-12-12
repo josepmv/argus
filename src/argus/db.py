@@ -5,12 +5,6 @@ from sqlalchemy import text
 from sqlmodel import Session, SQLModel, create_engine
 
 from argus.config import settings
-from argus.models import (
-    UNKNOWN_BUSINESS_DESCRIPTION,
-    UNKNOWN_BUSINESS_ID,
-    UNKNOWN_BUSINESS_NAME,
-    Business,
-)
 
 
 def _prepare_sqlite_path(database_url: str) -> None:
@@ -32,6 +26,7 @@ engine = create_db_engine()
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "project": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
     "tag": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
+    "businesses": (("merchant_name", "VARCHAR"), ("unidentified", "BOOLEAN NOT NULL DEFAULT 0")),
     "transactions": (("business_id", "INTEGER REFERENCES businesses(id)"),),
 }
 
@@ -52,24 +47,10 @@ def _ensure_sqlite_columns(target_engine) -> None:
                     conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col} {col_type}"))
 
 
-def _seed_unknown_business(target_engine) -> None:
-    with Session(target_engine) as session:
-        if session.get(Business, UNKNOWN_BUSINESS_ID) is None:
-            session.add(
-                Business(
-                    id=UNKNOWN_BUSINESS_ID,
-                    business_name=UNKNOWN_BUSINESS_NAME,
-                    description=UNKNOWN_BUSINESS_DESCRIPTION,
-                )
-            )
-            session.commit()
-
-
 def init_db(db_engine=None) -> None:
     target_engine = db_engine or engine
     SQLModel.metadata.create_all(target_engine)
     _ensure_sqlite_columns(target_engine)
-    _seed_unknown_business(target_engine)
 
 
 def get_session() -> Generator[Session, None, None]:

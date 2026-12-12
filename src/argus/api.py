@@ -23,7 +23,6 @@ from argus.db import get_session, get_session_factory
 from argus.importers import IMPORTERS, get_importer
 from argus.importers.base import ImportFileError
 from argus.models import (
-    UNKNOWN_BUSINESS_ID,
     Account,
     AccountCreate,
     AccountRead,
@@ -32,7 +31,6 @@ from argus.models import (
     AskResponse,
     Business,
     BusinessCreate,
-    BusinessLookup,
     BusinessRead,
     BusinessUpdate,
     ImporterInfo,
@@ -442,9 +440,7 @@ async def classify_endpoint(
 # --- Businesses & Admin ---
 
 
-def _get_editable_business_or_404(session: Session, business_id: int) -> Business:
-    if business_id == UNKNOWN_BUSINESS_ID:
-        raise HTTPException(status_code=404, detail="Business not found")
+def _get_business_or_404(session: Session, business_id: int) -> Business:
     business = session.get(Business, business_id)
     if business is None:
         raise HTTPException(status_code=404, detail="Business not found")
@@ -460,14 +456,8 @@ def _ensure_unique_business_name(session: Session, name: str, exclude_id: int | 
 
 
 @router.get("/businesses", response_model=list[BusinessRead])
-def list_businesses(
-    include_unknown: bool = False,
-    session: Session = Depends(get_session),
-) -> list[Business]:
-    statement = select(Business)
-    if not include_unknown:
-        statement = statement.where(Business.id != UNKNOWN_BUSINESS_ID)
-    statement = statement.order_by(func.lower(Business.business_name), Business.id)
+def list_businesses(session: Session = Depends(get_session)) -> list[Business]:
+    statement = select(Business).order_by(Business.unidentified.desc(), func.lower(Business.business_name), Business.id)
     return list(session.exec(statement).all())
 
 
@@ -481,6 +471,7 @@ def create_business(payload: BusinessCreate, session: Session = Depends(get_sess
         coordinates=_normalize_optional_text(payload.coordinates),
         web=_normalize_optional_text(payload.web),
         description=_normalize_optional_text(payload.description),
+        unidentified=payload.unidentified,
     )
     session.add(business)
     _commit_or_409(session, name, "Business")
@@ -490,7 +481,7 @@ def create_business(payload: BusinessCreate, session: Session = Depends(get_sess
 
 @router.get("/businesses/{business_id}", response_model=BusinessRead)
 def get_business(business_id: int, session: Session = Depends(get_session)) -> Business:
-    return _get_editable_business_or_404(session, business_id)
+    return _get_business_or_404(session, business_id)
 
 
 @router.patch("/businesses/{business_id}", response_model=BusinessRead)
@@ -499,7 +490,7 @@ def update_business(
     payload: BusinessUpdate,
     session: Session = Depends(get_session),
 ) -> Business:
-    business = _get_editable_business_or_404(session, business_id)
+    business = _get_business_or_404(session, business_id)
     fields = payload.model_fields_set
     if "business_name" in fields:
         name = _normalize_name(payload.business_name, "Business")
@@ -513,6 +504,8 @@ def update_business(
         business.web = _normalize_optional_text(payload.web)
     if "description" in fields:
         business.description = _normalize_optional_text(payload.description)
+    if "unidentified" in fields and payload.unidentified is not None:
+        business.unidentified = payload.unidentified
     session.add(business)
     _commit_or_409(session, business.business_name, "Business")
     session.refresh(business)
@@ -521,17 +514,12 @@ def update_business(
 
 @router.delete("/businesses/{business_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_business(business_id: int, session: Session = Depends(get_session)) -> Response:
-    business = _get_editable_business_or_404(session, business_id)
+    business = _get_business_or_404(session, business_id)
     tx_count = session.exec(
         select(func.count()).select_from(Transaction).where(Transaction.business_id == business_id)
     ).one()
     if tx_count:
         raise HTTPException(status_code=409, detail=f"Business has {tx_count} transactions")
-    lookup_count = session.exec(
-        select(func.count()).select_from(BusinessLookup).where(BusinessLookup.business_id == business_id)
-    ).one()
-    if lookup_count:
-        raise HTTPException(status_code=409, detail=f"Business has {lookup_count} merchant lookups")
     session.delete(business)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

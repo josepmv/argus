@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from argus.classification.business_identifier import identify_business
 from argus.classification.schemas import BusinessIdentificationResult
-from argus.models import UNKNOWN_BUSINESS_ID, UNKNOWN_BUSINESS_NAME, Business, BusinessLookup, Transaction
+from argus.models import Business, Transaction
 
 IdentifyFn = Callable[[str], Awaitable[BusinessIdentificationResult]]
 
@@ -54,14 +54,15 @@ def _normalize_key(value: str) -> str:
     return value.strip().casefold()
 
 
-def _find_lookup(session: Session, key: str) -> BusinessLookup | None:
-    return session.exec(select(BusinessLookup).where(BusinessLookup.merchant_name == key)).first()
+def _find_existing_business(session: Session, key: str, display_name: str) -> Business | None:
+    by_merchant = session.exec(select(Business).where(Business.merchant_name == key)).first()
+    if by_merchant is not None:
+        return by_merchant
+    return session.exec(select(Business).where(Business.business_name == display_name)).first()
 
 
-def _find_business(session: Session, business_name: str) -> Business | None:
-    return session.exec(
-        select(Business).where(Business.business_name == business_name.strip())
-    ).first()
+def _find_business_by_name(session: Session, business_name: str) -> Business | None:
+    return session.exec(select(Business).where(Business.business_name == business_name.strip())).first()
 
 
 def _collect_pending_groups(session: Session) -> list[tuple[str, str, list[int]]]:
@@ -116,16 +117,11 @@ async def run_business_identification(
         progress.current_merchant = merchant_name
         emit()
 
-        # 1. Check lookup cache first
-        cached_business_id: int | None = None
-        cached_business_name: str | None = None
+        # 1. Check existing businesses first
         with session_factory() as session:
-            lookup = _find_lookup(session, key)
-            if lookup is not None:
-                cached_business_id = lookup.business_id
-                biz = session.get(Business, cached_business_id)
-                cached_business_name = biz.business_name if biz is not None else UNKNOWN_BUSINESS_NAME
-                updated = _update_pending_transactions(session, tx_ids, cached_business_id)
+            existing = _find_existing_business(session, key, merchant_name)
+            if existing is not None and existing.id is not None:
+                updated = _update_pending_transactions(session, tx_ids, existing.id)
                 session.commit()
                 progress.cache_hits += 1
                 progress.updated_transactions += updated
@@ -133,8 +129,8 @@ async def run_business_identification(
                     MerchantOutcome(
                         merchant_name=merchant_name,
                         outcome="cache_hit",
-                        business_name=cached_business_name,
-                        business_id=cached_business_id,
+                        business_name=existing.business_name,
+                        business_id=existing.id,
                         transactions_updated=updated,
                     )
                 )
@@ -158,38 +154,42 @@ async def run_business_identification(
             emit()
             continue
 
-        # 3. Persist result + lookup + transaction updates atomically per merchant
+        # 3. Persist business + transaction updates atomically per merchant
         with session_factory() as session:
             try:
                 if result.identified and result.business is not None:
                     identified = result.business
-                    business = _find_business(session, identified.business_name)
+                    business = _find_business_by_name(session, identified.business_name)
                     if business is None:
                         business = Business(
                             business_name=identified.business_name,
+                            merchant_name=key,
                             location=identified.location,
                             coordinates=identified.coordinates,
                             web=identified.web,
                             description=identified.description,
+                            unidentified=False,
                         )
                         session.add(business)
                         session.flush()
                     assert business.id is not None
-                    target_business_id = business.id
-                    target_business_name = business.business_name
                     outcome_kind: Literal["identified", "unidentified"] = (
-                        "unidentified" if target_business_id == UNKNOWN_BUSINESS_ID else "identified"
+                        "unidentified" if business.unidentified else "identified"
                     )
                 else:
-                    target_business_id = UNKNOWN_BUSINESS_ID
-                    target_business_name = UNKNOWN_BUSINESS_NAME
+                    business = _find_existing_business(session, key, merchant_name)
+                    if business is None:
+                        business = Business(
+                            business_name=merchant_name,
+                            merchant_name=key,
+                            unidentified=True,
+                        )
+                        session.add(business)
+                        session.flush()
+                    assert business.id is not None
                     outcome_kind = "unidentified"
 
-                existing_lookup = _find_lookup(session, key)
-                if existing_lookup is None:
-                    session.add(BusinessLookup(merchant_name=key, business_id=target_business_id))
-
-                updated = _update_pending_transactions(session, tx_ids, target_business_id)
+                updated = _update_pending_transactions(session, tx_ids, business.id)
                 session.commit()
 
                 if outcome_kind == "identified":
@@ -201,8 +201,8 @@ async def run_business_identification(
                     MerchantOutcome(
                         merchant_name=merchant_name,
                         outcome=outcome_kind,
-                        business_name=target_business_name,
-                        business_id=target_business_id,
+                        business_name=business.business_name,
+                        business_id=business.id,
                         transactions_updated=updated,
                     )
                 )
@@ -251,15 +251,17 @@ def get_business_summary(session: Session) -> BusinessSummaryCounts:
     unidentified_txs = session.exec(
         select(func.count())
         .select_from(Transaction)
-        .where(Transaction.business_id == UNKNOWN_BUSINESS_ID)
+        .join(Business, Transaction.business_id == Business.id)
+        .where(Business.unidentified.is_(True))
     ).one()
     identified_txs = session.exec(
         select(func.count())
         .select_from(Transaction)
-        .where(Transaction.business_id.is_not(None), Transaction.business_id != UNKNOWN_BUSINESS_ID)
+        .join(Business, Transaction.business_id == Business.id)
+        .where(Business.unidentified.is_(False))
     ).one()
     known_businesses = session.exec(
-        select(func.count()).select_from(Business).where(Business.id != UNKNOWN_BUSINESS_ID)
+        select(func.count()).select_from(Business).where(Business.unidentified.is_(False))
     ).one()
     return BusinessSummaryCounts(
         total_transactions=total_txs,

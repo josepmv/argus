@@ -9,7 +9,7 @@ from sqlmodel.pool import StaticPool
 from argus.classification.business_service import run_business_identification
 from argus.classification.schemas import BusinessIdentificationResult, IdentifiedBusiness
 from argus.db import init_db
-from argus.models import UNKNOWN_BUSINESS_ID, Business, BusinessLookup, Transaction
+from argus.models import Business, Transaction
 
 
 def _make_factory():
@@ -37,7 +37,7 @@ def _add_tx(
 
 
 @pytest.mark.anyio
-async def test_identifies_new_uses_lookup_cache_and_maps_unidentified_to_zero():
+async def test_identifies_new_creates_unidentified_row_and_hits_cache_after_manual_edit():
     _, factory = _make_factory()
     with factory() as s:
         _add_tx(s, "Decathlon", 1)
@@ -65,7 +65,19 @@ async def test_identifies_new_uses_lookup_cache_and_maps_unidentified_to_zero():
     assert progress.unidentified == 1
     assert progress.cache_hits == 0
 
-    # Add new transactions for the same merchants — second run must hit lookup cache with 0 LLM calls
+    with factory() as s:
+        unknown_biz = s.exec(select(Business).where(Business.unidentified.is_(True))).one()
+        assert unknown_biz.business_name == "Jesus Munoz Vidal"
+        assert unknown_biz.merchant_name == "jesus munoz vidal"
+        # User manually identifies the business and renames it
+        unknown_biz.business_name = "Dr. Jesus Munoz Dentist"
+        unknown_biz.description = "Dental clinic"
+        unknown_biz.unidentified = False
+        s.add(unknown_biz)
+        s.commit()
+        manual_id = unknown_biz.id
+
+    # New transactions for both merchants must hit cache with 0 LLM calls
     with factory() as s:
         _add_tx(s, "Decathlon", 4)
         _add_tx(s, "Jesus Munoz Vidal", 5)
@@ -80,8 +92,8 @@ async def test_identifies_new_uses_lookup_cache_and_maps_unidentified_to_zero():
     with factory() as s:
         txs = list(s.exec(select(Transaction).order_by(Transaction.purchased_at)).all())
         assert all(tx.business_id is not None for tx in txs)
-        assert txs[2].business_id == UNKNOWN_BUSINESS_ID
-        assert txs[4].business_id == UNKNOWN_BUSINESS_ID
+        assert txs[2].business_id == manual_id
+        assert txs[4].business_id == manual_id
 
 
 @pytest.mark.anyio
@@ -101,11 +113,9 @@ async def test_dedupes_business_by_official_name_across_aliases():
     await run_business_identification(factory, identify_fn=fake_identify)
 
     with factory() as s:
-        businesses = [b for b in s.exec(select(Business)).all() if b.id != UNKNOWN_BUSINESS_ID]
-        lookups = list(s.exec(select(BusinessLookup)).all())
+        businesses = list(s.exec(select(Business)).all())
         txs = list(s.exec(select(Transaction)).all())
         assert len(businesses) == 1
-        assert len(lookups) == 2
         assert txs[0].business_id == businesses[0].id
         assert txs[1].business_id == businesses[0].id
 
@@ -135,8 +145,8 @@ async def test_transient_error_leaves_pending_and_continues():
     with factory() as s:
         flaky = s.exec(select(Transaction).where(Transaction.description == "Flaky Merchant")).one()
         assert flaky.business_id is None
-        flaky_lookup = s.exec(select(BusinessLookup).where(BusinessLookup.merchant_name == "flaky merchant")).first()
-        assert flaky_lookup is None
+        flaky_biz = s.exec(select(Business).where(Business.merchant_name == "flaky merchant")).first()
+        assert flaky_biz is None
 
 
 @pytest.mark.anyio
@@ -212,7 +222,7 @@ async def test_unicode_uppercase_merchant_and_business_name_cache_and_dedupe():
     assert p1.newly_identified == 2
     assert p1.updated_transactions == 2
 
-    # Run 2: repeat Unicode merchant in different casing (must hit cache) + second alias resolving to same Unicode business name
+    # Run 2: repeat Unicode merchant in different casing (hits cache) + second alias resolving to same Unicode business
     with factory() as s:
         _add_tx(s, "  café central ", 3)
         _add_tx(s, "el corte inglés #2", 4)
@@ -227,9 +237,8 @@ async def test_unicode_uppercase_merchant_and_business_name_cache_and_dedupe():
     assert p2.updated_transactions == 2
 
     with factory() as s:
-        businesses = [b for b in s.exec(select(Business)).all() if b.id != UNKNOWN_BUSINESS_ID]
-        lookups = {l.merchant_name for l in s.exec(select(BusinessLookup)).all()}
+        businesses = list(s.exec(select(Business)).all())
         assert len(businesses) == 2
-        assert lookups == {"café central", "el corte inglés #1", "el corte inglés #2"}
+        assert {b.merchant_name for b in businesses} == {"café central", "el corte inglés #1"}
         txs = list(s.exec(select(Transaction)).all())
         assert all(tx.business_id is not None for tx in txs)

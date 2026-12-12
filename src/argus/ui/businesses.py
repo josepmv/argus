@@ -39,6 +39,9 @@ async def render_businesses_page() -> None:
                 description_input = ui.textarea(
                     "Description (optional)", value=(business.get("description") or "") if editing else ""
                 ).classes("w-full")
+                unidentified_checkbox = ui.checkbox(
+                    "Unidentified", value=bool(business.get("unidentified")) if editing else False
+                )
 
                 async def save() -> None:
                     nonlocal saving
@@ -54,6 +57,7 @@ async def render_businesses_page() -> None:
                         "coordinates": (coordinates_input.value or "").strip() or None,
                         "web": (web_input.value or "").strip() or None,
                         "description": (description_input.value or "").strip() or None,
+                        "unidentified": bool(unidentified_checkbox.value),
                     }
                     saving = True
                     save_btn.disable()
@@ -125,7 +129,10 @@ async def render_businesses_page() -> None:
                     meta = _meta_line(business)
                     with ui.row().classes("w-full items-center justify-between px-4 py-2.5"):
                         with ui.column().classes("gap-0.5 flex-1 min-w-0"):
-                            ui.label(business["business_name"]).classes("text-base font-medium")
+                            with ui.row().classes("items-center gap-2"):
+                                ui.label(business["business_name"]).classes("text-base font-medium")
+                                if business.get("unidentified"):
+                                    ui.badge("Unidentified", color="purple").props("outline")
                             if business.get("description"):
                                 ui.label(business["description"]).classes("text-sm text-gray-600")
                             if meta:
