@@ -1,11 +1,64 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlmodel import Session, col, select
+from typing import TypeVar
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, select
 
 from argus.ai import ask_llm
 from argus.db import get_session
-from argus.models import AskRequest, AskResponse, Note, NoteCreate
+from argus.models import (
+    AskRequest,
+    AskResponse,
+    Project,
+    ProjectCreate,
+    ProjectRead,
+    ProjectUpdate,
+    Tag,
+    TagCreate,
+    TagRead,
+    TagUpdate,
+)
 
 router = APIRouter(prefix="/api", tags=["api"])
+
+NamedModel = TypeVar("NamedModel", Project, Tag)
+
+
+def _normalize_name(raw_name: str, label: str) -> str:
+    name = raw_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail=f"{label} name cannot be empty")
+    return name
+
+
+def _ensure_unique_name(
+    session: Session,
+    model: type[NamedModel],
+    name: str,
+    label: str,
+    exclude_id: int | None = None,
+) -> None:
+    statement = select(model).where(func.lower(model.name) == name.lower())
+    if exclude_id is not None:
+        statement = statement.where(model.id != exclude_id)
+    if session.exec(statement).first() is not None:
+        raise HTTPException(status_code=409, detail=f"{label} '{name}' already exists")
+
+
+def _commit_or_409(session: Session, name: str, label: str) -> None:
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=f"{label} '{name}' already exists") from exc
+
+
+def _get_or_404(session: Session, model: type[NamedModel], item_id: int, label: str) -> NamedModel:
+    item = session.get(model, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"{label} not found")
+    return item
 
 
 @router.get("/health")
@@ -13,21 +66,103 @@ def health() -> dict[str, str]:
     return {"status": "ok", "app": "argus"}
 
 
-@router.get("/notes", response_model=list[Note])
-def list_notes(session: Session = Depends(get_session)) -> list[Note]:
-    return list(session.exec(select(Note).order_by(col(Note.id).desc())).all())
+# --- Projects ---
 
 
-@router.post("/notes", response_model=Note, status_code=status.HTTP_201_CREATED)
-def create_note(payload: NoteCreate, session: Session = Depends(get_session)) -> Note:
-    text = payload.text.strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="Note text cannot be empty")
-    note = Note(text=text)
-    session.add(note)
+@router.get("/projects", response_model=list[ProjectRead])
+def list_projects(session: Session = Depends(get_session)) -> list[Project]:
+    return list(session.exec(select(Project).order_by(func.lower(Project.name), Project.id)).all())
+
+
+@router.post("/projects", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
+def create_project(payload: ProjectCreate, session: Session = Depends(get_session)) -> Project:
+    name = _normalize_name(payload.name, "Project")
+    _ensure_unique_name(session, Project, name, "Project")
+    project = Project(name=name)
+    session.add(project)
+    _commit_or_409(session, name, "Project")
+    session.refresh(project)
+    return project
+
+
+@router.get("/projects/{project_id}", response_model=ProjectRead)
+def get_project(project_id: int, session: Session = Depends(get_session)) -> Project:
+    return _get_or_404(session, Project, project_id, "Project")
+
+
+@router.patch("/projects/{project_id}", response_model=ProjectRead)
+def update_project(
+    project_id: int,
+    payload: ProjectUpdate,
+    session: Session = Depends(get_session),
+) -> Project:
+    project = _get_or_404(session, Project, project_id, "Project")
+    name = _normalize_name(payload.name, "Project")
+    _ensure_unique_name(session, Project, name, "Project", exclude_id=project_id)
+    project.name = name
+    session.add(project)
+    _commit_or_409(session, name, "Project")
+    session.refresh(project)
+    return project
+
+
+@router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(project_id: int, session: Session = Depends(get_session)) -> Response:
+    project = _get_or_404(session, Project, project_id, "Project")
+    session.delete(project)
     session.commit()
-    session.refresh(note)
-    return note
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Tags ---
+
+
+@router.get("/tags", response_model=list[TagRead])
+def list_tags(session: Session = Depends(get_session)) -> list[Tag]:
+    return list(session.exec(select(Tag).order_by(func.lower(Tag.name), Tag.id)).all())
+
+
+@router.post("/tags", response_model=TagRead, status_code=status.HTTP_201_CREATED)
+def create_tag(payload: TagCreate, session: Session = Depends(get_session)) -> Tag:
+    name = _normalize_name(payload.name, "Tag")
+    _ensure_unique_name(session, Tag, name, "Tag")
+    tag = Tag(name=name)
+    session.add(tag)
+    _commit_or_409(session, name, "Tag")
+    session.refresh(tag)
+    return tag
+
+
+@router.get("/tags/{tag_id}", response_model=TagRead)
+def get_tag(tag_id: int, session: Session = Depends(get_session)) -> Tag:
+    return _get_or_404(session, Tag, tag_id, "Tag")
+
+
+@router.patch("/tags/{tag_id}", response_model=TagRead)
+def update_tag(
+    tag_id: int,
+    payload: TagUpdate,
+    session: Session = Depends(get_session),
+) -> Tag:
+    tag = _get_or_404(session, Tag, tag_id, "Tag")
+    name = _normalize_name(payload.name, "Tag")
+    _ensure_unique_name(session, Tag, name, "Tag", exclude_id=tag_id)
+    tag.name = name
+    session.add(tag)
+    _commit_or_409(session, name, "Tag")
+    session.refresh(tag)
+    return tag
+
+
+@router.delete("/tags/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_tag(tag_id: int, session: Session = Depends(get_session)) -> Response:
+    tag = _get_or_404(session, Tag, tag_id, "Tag")
+    session.delete(tag)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- AI ---
 
 
 @router.post("/ask", response_model=AskResponse)

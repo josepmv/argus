@@ -21,6 +21,6 @@ app.include_router(api_router)
 register_ui()
 ui.run_with(
     app,
-    title="Argus — Hello World",
+    title="Argus",
     storage_secret=settings.storage_secret,
 )

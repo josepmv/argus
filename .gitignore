@@ -225,3 +225,7 @@ __marimo__/
 
 # Local SQLite data
 data/
+
+# Superpowers specs, plans, and scratch
+.superpowers/
+docs/superpowers/
