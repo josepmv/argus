@@ -23,9 +23,10 @@ def create_db_engine(database_url: str | None = None):
 engine = create_db_engine()
 
 
-_MIGRATION_COLUMNS: dict[str, tuple[str, ...]] = {
-    "project": ("description", "assign_rules"),
-    "tag": ("description", "assign_rules"),
+_MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "project": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
+    "tag": (("description", "VARCHAR"), ("assign_rules", "VARCHAR")),
+    "transactions": (("project_id", "INTEGER"),),
 }
 
 
@@ -40,9 +41,9 @@ def _ensure_sqlite_columns(target_engine) -> None:
             }
             if not existing:
                 continue
-            for col in columns:
+            for col, col_type in columns:
                 if col not in existing:
-                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col} VARCHAR"))
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col} {col_type}"))
 
 
 def init_db(db_engine=None) -> None:
