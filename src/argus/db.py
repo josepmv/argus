@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from pathlib import Path
 
+from sqlalchemy import text
 from sqlmodel import Session, SQLModel, create_engine
 
 from argus.config import settings
@@ -22,8 +23,32 @@ def create_db_engine(database_url: str | None = None):
 engine = create_db_engine()
 
 
-def init_db() -> None:
-    SQLModel.metadata.create_all(engine)
+_MIGRATION_COLUMNS: dict[str, tuple[str, ...]] = {
+    "project": ("description", "assign_rules"),
+    "tag": ("description", "assign_rules"),
+}
+
+
+def _ensure_sqlite_columns(target_engine) -> None:
+    if target_engine.dialect.name != "sqlite":
+        return
+    with target_engine.begin() as conn:
+        for table_name, columns in _MIGRATION_COLUMNS.items():
+            existing = {
+                row[1]
+                for row in conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
+            }
+            if not existing:
+                continue
+            for col in columns:
+                if col not in existing:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col} VARCHAR"))
+
+
+def init_db(db_engine=None) -> None:
+    target_engine = db_engine or engine
+    SQLModel.metadata.create_all(target_engine)
+    _ensure_sqlite_columns(target_engine)
 
 
 def get_session() -> Generator[Session, None, None]:

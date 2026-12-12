@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     openai_model: str = "google/gemma-4-e4b"
     llm_timeout_seconds: float = 300.0
     default_prompt: str = "What is Argus in Greek mythology?"
+    max_search_queries: int = 4
+    search_max_results: int = 5
+    agent_request_limit: int = 10
 
 
 settings = Settings()

@@ -1,11 +1,12 @@
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import Session, select
 
 import argus.api as api_module
 import argus.main as main_module
 from argus.config import settings
 from argus.db import get_session
-from argus.models import AskResponse
+from argus.models import AskResponse, Project, Tag
 
 
 def test_health(client: TestClient) -> None:
@@ -43,12 +44,22 @@ def test_master_table_crud(client: TestClient, resource: str) -> None:
     # Rename to different casing of own name succeeds (no self-conflict)
     renamed_same = client.patch(f"{base}/{item2['id']}", json={"name": "Alpha"})
     assert renamed_same.status_code == 200
-    assert renamed_same.json() == {"id": item2["id"], "name": "Alpha"}
+    assert renamed_same.json() == {
+        "id": item2["id"],
+        "name": "Alpha",
+        "description": None,
+        "assign_rules": None,
+    }
 
     # Rename ignores caller-supplied id
     renamed = client.patch(f"{base}/{item1['id']}", json={"id": 888, "name": "  Beta  "})
     assert renamed.status_code == 200
-    assert renamed.json() == {"id": item1["id"], "name": "Beta"}
+    assert renamed.json() == {
+        "id": item1["id"],
+        "name": "Beta",
+        "description": None,
+        "assign_rules": None,
+    }
 
     # Delete returns 204 and removes record
     deleted = client.delete(f"{base}/{item1['id']}")
@@ -136,11 +147,20 @@ def test_master_table_pages_render(
     assert f"No {resource} yet" in empty_resp.text
 
     # Populated state renders the name and does not expose synthetic id
-    created = client.post(f"/api/{resource}", json={"name": sample_name}).json()
+    created = client.post(
+        f"/api/{resource}",
+        json={
+            "name": sample_name,
+            "description": "Trip spending",
+            "assign_rules": "July 2026 expenses",
+        },
+    ).json()
     resp = client.get(path)
     assert resp.status_code == 200
     assert "Failed to load" not in resp.text
     assert f'"text":"{sample_name}"' in resp.text or f'"text": "{sample_name}"' in resp.text
+    assert "Trip spending" in resp.text
+    assert "July 2026 expenses" in resp.text
     assert f"#{created['id']}:" not in resp.text
 
 
@@ -229,3 +249,72 @@ def test_ui_api_helper_handles_malformed_error_json(monkeypatch, body: bytes) ->
     monkeypatch.setattr(httpx, "AsyncClient", patched_client)
     with pytest.raises(RuntimeError, match="HTTP 500"):
         asyncio.run(api_request("GET", "/api/projects"))
+
+
+@pytest.mark.parametrize("resource", ["projects", "tags"])
+def test_master_table_description_and_assign_rules(client: TestClient, resource: str) -> None:
+    base = f"/api/{resource}"
+
+    # Create with description and assign_rules (whitespace trimmed)
+    r = client.post(
+        base,
+        json={
+            "name": "Holiday Trip July 2026",
+            "description": "  Summer vacation in Italy  ",
+            "assign_rules": "  Restaurants and hotels during July 2026  ",
+        },
+    )
+    assert r.status_code == 201
+    created = r.json()
+    assert created["description"] == "Summer vacation in Italy"
+    assert created["assign_rules"] == "Restaurants and hotels during July 2026"
+
+    # Partial PATCH updating only name preserves description and assign_rules
+    r2 = client.patch(f"{base}/{created['id']}", json={"name": "Italy July 2026"})
+    assert r2.status_code == 200
+    assert r2.json()["name"] == "Italy July 2026"
+    assert r2.json()["description"] == "Summer vacation in Italy"
+    assert r2.json()["assign_rules"] == "Restaurants and hotels during July 2026"
+
+    # Partial PATCH updating only description without name succeeds; whitespace clears to None
+    r3 = client.patch(
+        f"{base}/{created['id']}",
+        json={"description": "   ", "assign_rules": None},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["name"] == "Italy July 2026"
+    assert r3.json()["description"] is None
+    assert r3.json()["assign_rules"] is None
+
+    # Explicit null name on PATCH returns 400
+    r4 = client.patch(f"{base}/{created['id']}", json={"name": None})
+    assert r4.status_code == 400
+
+
+def test_init_db_adds_missing_columns_to_existing_sqlite(tmp_path) -> None:
+    import sqlite3
+    from argus.db import create_db_engine, init_db
+
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE project (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL UNIQUE)")
+    conn.execute("CREATE TABLE tag (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL UNIQUE)")
+    conn.execute("INSERT INTO project (name) VALUES ('Existing')")
+    conn.execute("INSERT INTO tag (name) VALUES ('LegacyTag')")
+    conn.commit()
+    conn.close()
+
+    eng = create_db_engine(f"sqlite:///{db_file}")
+    init_db(eng)
+    init_db(eng)  # idempotent
+
+    with Session(eng) as session:
+        proj = session.exec(select(Project)).one()
+        assert proj.name == "Existing"
+        assert proj.description is None
+        assert proj.assign_rules is None
+
+        tag = session.exec(select(Tag)).one()
+        assert tag.name == "LegacyTag"
+        assert tag.description is None
+        assert tag.assign_rules is None
