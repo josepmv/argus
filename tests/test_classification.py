@@ -655,3 +655,40 @@ def test_duckduckgo_provider_returns_empty_list_on_no_results_exception(monkeypa
     monkeypatch.setattr("argus.classification.search.DDGS", EmptyDDGS)
     provider = DuckDuckGoSearchProvider()
     assert asyncio.run(provider.search("nonexistent xyzzy 99999")) == []
+
+
+def test_business_identification_result_parses_json_string_business() -> None:
+    res = BusinessIdentificationResult.model_validate(
+        {
+            "identified": True,
+            "business": '{"business_name": "Corner Cafe", "description": "A small coffee shop."}',
+        }
+    )
+    assert res.business is not None
+    assert res.business.business_name == "Corner Cafe"
+
+    unidentified = BusinessIdentificationResult.model_validate({"identified": False, "business": "null"})
+    assert unidentified.business is None
+
+    with pytest.raises(ValidationError):
+        BusinessIdentificationResult.model_validate({"identified": True, "business": "not json"})
+
+
+def test_identify_business_accepts_string_wrapped_business_from_model() -> None:
+    def fake_llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    "final_result",
+                    {
+                        "identified": True,
+                        "business": '{"business_name": "Corner Cafe", "description": "A small coffee shop."}',
+                    },
+                )
+            ]
+        )
+
+    result = asyncio.run(identify_business("CORNER CAFE", model=FunctionModel(fake_llm)))
+    assert result.identified is True
+    assert result.business is not None
+    assert result.business.business_name == "Corner Cafe"
