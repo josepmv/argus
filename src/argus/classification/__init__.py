@@ -1,3 +1,4 @@
+from argus.classification.business_identifier import identify_business
 from argus.classification.schemas import (
     BusinessIdentificationResult,
     ClassificationResult,
@@ -22,4 +23,5 @@ __all__ = [
     "SearchProvider",
     "SearchResult",
     "TransactionInput",
+    "identify_business",
 ]
