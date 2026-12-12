@@ -3,6 +3,9 @@ from nicegui import ui
 NAV_ITEMS = (
     ("projects", "Projects", "/projects"),
     ("tags", "Tags", "/tags"),
+    ("accounts", "Accounts", "/accounts"),
+    ("import", "Import", "/import"),
+    ("transactions", "Transactions", "/transactions"),
 )
 
 
