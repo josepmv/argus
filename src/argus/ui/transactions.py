@@ -11,6 +11,7 @@ COLUMNS = [
     {"name": "purchased_at", "label": "Purchased", "field": "purchased_at", "align": "left", "sortable": True},
     {"name": "settled_at", "label": "Settled", "field": "settled_at", "align": "left"},
     {"name": "description", "label": "Description", "field": "description", "align": "left"},
+    {"name": "business", "label": "Business", "field": "business", "align": "left", "sortable": True},
     {"name": "amount", "label": "Amount", "field": "amount", "align": "right"},
     {"name": "fee", "label": "Fee", "field": "fee", "align": "right"},
 ]
@@ -45,18 +46,23 @@ async def render_transactions_page() -> None:
             params = {} if account_select.value == ALL_ACCOUNTS else {"account_id": account_select.value}
             try:
                 transactions = await api_request("GET", "/api/transactions", params=params)
+                businesses = await api_request("GET", "/api/businesses")
             except Exception as exc:
                 ui.label(f"Failed to load transactions: {exc}").classes("text-red-600")
                 return
             if not transactions:
                 ui.label("No transactions yet.").classes("text-gray-400 italic")
                 return
+            business_name_by_id = {b["id"]: b["business_name"] for b in businesses}
             rows = [
                 {
                     "id": tx["id"],
                     "purchased_at": _when(tx["purchased_at"]),
                     "settled_at": _when(tx["settled_at"]),
                     "description": tx["description"],
+                    "business": "—"
+                    if tx.get("business_id") is None
+                    else business_name_by_id.get(tx["business_id"], "—"),
                     "amount": _money(tx["amount"], currency_by_account.get(tx["account_id"], "")),
                     "fee": _money(tx["fee"], currency_by_account.get(tx["account_id"], "")),
                 }
