@@ -1,35 +1,12 @@
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session, SQLModel, create_engine, select
-from sqlmodel.pool import StaticPool
+from sqlmodel import Session, select
 
 import argus.api as api_module
 import argus.main as main_module
 from argus.config import settings
 from argus.db import get_session
 from argus.models import AskResponse, Project, Tag
-
-
-@pytest.fixture
-def client(monkeypatch):
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(main_module, "init_db", lambda: None)
-
-    def override_get_session():
-        with Session(engine) as session:
-            yield session
-
-    main_module.app.dependency_overrides[get_session] = override_get_session
-    try:
-        with TestClient(main_module.app) as test_client:
-            yield test_client
-    finally:
-        main_module.app.dependency_overrides.clear()
 
 
 def test_health(client: TestClient) -> None:

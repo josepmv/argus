@@ -1,6 +1,6 @@
 from typing import TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -15,9 +15,17 @@ from argus.classification import (
     identify_business,
 )
 from argus.db import get_session
+from argus.importers import IMPORTERS, get_importer
+from argus.importers.base import ImportFileError
 from argus.models import (
+    Account,
+    AccountCreate,
+    AccountRead,
+    AccountUpdate,
     AskRequest,
     AskResponse,
+    ImporterInfo,
+    ImportResult,
     Project,
     ProjectCreate,
     ProjectRead,
@@ -26,11 +34,12 @@ from argus.models import (
     TagCreate,
     TagRead,
     TagUpdate,
+    Transaction,
 )
 
 router = APIRouter(prefix="/api", tags=["api"])
 
-NamedModel = TypeVar("NamedModel", Project, Tag)
+NamedModel = TypeVar("NamedModel", Project, Tag, Account)
 
 
 def _normalize_name(raw_name: str | None, label: str) -> str:
@@ -197,6 +206,145 @@ def delete_tag(tag_id: int, session: Session = Depends(get_session)) -> Response
     session.delete(tag)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Accounts ---
+
+
+def _apply_account_fields(account: Account, payload: AccountCreate, name: str) -> None:
+    account.name = name
+    account.bank = payload.bank.strip()
+    account.kind = payload.kind.value
+    account.currency = payload.currency
+
+
+@router.get("/accounts", response_model=list[AccountRead])
+def list_accounts(session: Session = Depends(get_session)) -> list[Account]:
+    return list(session.exec(select(Account).order_by(func.lower(Account.name), Account.id)).all())
+
+
+@router.post("/accounts", response_model=AccountRead, status_code=status.HTTP_201_CREATED)
+def create_account(payload: AccountCreate, session: Session = Depends(get_session)) -> Account:
+    name = _normalize_name(payload.name, "Account")
+    _ensure_unique_name(session, Account, name, "Account")
+    account = Account(name=name, bank=payload.bank.strip(), kind=payload.kind.value, currency=payload.currency)
+    session.add(account)
+    _commit_or_409(session, name, "Account")
+    session.refresh(account)
+    return account
+
+
+@router.get("/accounts/{account_id}", response_model=AccountRead)
+def get_account(account_id: int, session: Session = Depends(get_session)) -> Account:
+    return _get_or_404(session, Account, account_id, "Account")
+
+
+@router.patch("/accounts/{account_id}", response_model=AccountRead)
+def update_account(
+    account_id: int,
+    payload: AccountUpdate,
+    session: Session = Depends(get_session),
+) -> Account:
+    account = _get_or_404(session, Account, account_id, "Account")
+    name = _normalize_name(payload.name, "Account")
+    _ensure_unique_name(session, Account, name, "Account", exclude_id=account_id)
+    _apply_account_fields(account, payload, name)
+    session.add(account)
+    _commit_or_409(session, name, "Account")
+    session.refresh(account)
+    return account
+
+
+@router.delete("/accounts/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(account_id: int, session: Session = Depends(get_session)) -> Response:
+    account = _get_or_404(session, Account, account_id, "Account")
+    count = session.exec(
+        select(func.count()).select_from(Transaction).where(Transaction.account_id == account_id)
+    ).one()
+    if count:
+        raise HTTPException(status_code=409, detail=f"Account has {count} transactions")
+    session.delete(account)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Imports ---
+
+
+async def _classify_upload(session: Session, account_id: int, importer: str, file: UploadFile) -> ImportResult:
+    """Parse an uploaded file and split its rows into new and duplicate transactions."""
+    _get_or_404(session, Account, account_id, "Account")
+    parser = get_importer(importer)
+    if parser is None:
+        raise HTTPException(status_code=404, detail="Importer not found")
+    try:
+        parsed = parser.parse(await file.read())
+    except ImportFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    existing = session.exec(
+        select(Transaction.purchased_at, Transaction.amount).where(Transaction.account_id == account_id)
+    ).all()
+    seen = {(purchased_at, amount) for purchased_at, amount in existing}
+    new_rows: list[Transaction] = []
+    duplicate_rows: list[Transaction] = []
+    for row in parsed.transactions:
+        row.account_id = account_id
+        key = (row.purchased_at, row.amount)
+        if key in seen:
+            duplicate_rows.append(row)
+        else:
+            seen.add(key)
+            new_rows.append(row)
+    return ImportResult(
+        imported=len(new_rows),
+        duplicates=len(duplicate_rows),
+        skipped=parsed.skipped,
+        new_rows=new_rows,
+        duplicate_rows=duplicate_rows,
+    )
+
+
+@router.get("/importers", response_model=list[ImporterInfo])
+def list_importers() -> list[ImporterInfo]:
+    return [ImporterInfo(name=imp.name, label=imp.label) for imp in IMPORTERS.values()]
+
+
+@router.post("/imports/preview", response_model=ImportResult)
+async def preview_import(
+    account_id: int = Form(),
+    importer: str = Form(),
+    file: UploadFile = File(),
+    session: Session = Depends(get_session),
+) -> ImportResult:
+    return await _classify_upload(session, account_id, importer, file)
+
+
+@router.post("/imports", response_model=ImportResult)
+async def run_import(
+    account_id: int = Form(),
+    importer: str = Form(),
+    file: UploadFile = File(),
+    session: Session = Depends(get_session),
+) -> ImportResult:
+    result = await _classify_upload(session, account_id, importer, file)
+    session.add_all(result.new_rows)
+    session.commit()
+    for row in result.new_rows:
+        session.refresh(row)
+    return result
+
+
+# --- Transactions ---
+
+
+@router.get("/transactions", response_model=list[Transaction])
+def list_transactions(account_id: int | None = None, session: Session = Depends(get_session)) -> list[Transaction]:
+    statement = select(Transaction)
+    if account_id is not None:
+        statement = statement.where(Transaction.account_id == account_id)
+    statement = statement.order_by(Transaction.purchased_at.desc(), Transaction.id.desc())
+    return list(session.exec(statement).all())
 
 
 # --- AI ---

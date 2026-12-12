@@ -221,6 +221,7 @@ dependencies = [
     { name = "nicegui" },
     { name = "pydantic-ai-slim", extra = ["openai"] },
     { name = "pydantic-settings" },
+    { name = "python-multipart" },
     { name = "sqlmodel" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -238,6 +239,7 @@ requires-dist = [
     { name = "nicegui", specifier = ">=2.10.0" },
     { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=0.0.40" },
     { name = "pydantic-settings", specifier = ">=2.7.0" },
+    { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "sqlmodel", specifier = ">=0.0.22" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.34.0" },
 ]

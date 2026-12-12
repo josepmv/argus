@@ -38,3 +38,21 @@ Run tests:
 ```bash
 uv run pytest
 ```
+
+### Windows: use `python -m`
+
+On Windows with Smart App Control (or another application control policy) turned on, the commands above fail with:
+
+```
+error: Failed to spawn: uvicorn
+  cause: An Application Control policy has blocked this file. (os error 4551)
+```
+
+Windows blocks the unsigned `uvicorn.exe` / `pytest.exe` launchers that `uv` creates in `.venv\Scripts`. Run the same tools through Python instead:
+
+```powershell
+uv run python -m uvicorn argus.main:app --reload
+uv run python -m pytest
+```
+
+This is only needed on Windows; on macOS and Linux the commands above work as they are.
