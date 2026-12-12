@@ -1,8 +1,9 @@
 from typing import TypeVar
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
-from sqlalchemy import func
+from sqlalchemy import delete, func, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from argus.ai import ask_llm
@@ -35,6 +36,9 @@ from argus.models import (
     TagRead,
     TagUpdate,
     Transaction,
+    TransactionRead,
+    TransactionTag,
+    TransactionUpdate,
 )
 
 router = APIRouter(prefix="/api", tags=["api"])
@@ -145,6 +149,7 @@ def update_project(
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project(project_id: int, session: Session = Depends(get_session)) -> Response:
     project = _get_or_404(session, Project, project_id, "Project")
+    session.exec(update(Transaction).where(Transaction.project_id == project_id).values(project_id=None))
     session.delete(project)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -203,6 +208,7 @@ def update_tag(
 @router.delete("/tags/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_tag(tag_id: int, session: Session = Depends(get_session)) -> Response:
     tag = _get_or_404(session, Tag, tag_id, "Tag")
+    session.exec(delete(TransactionTag).where(TransactionTag.tag_id == tag_id))
     session.delete(tag)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -338,13 +344,90 @@ async def run_import(
 # --- Transactions ---
 
 
-@router.get("/transactions", response_model=list[Transaction])
-def list_transactions(account_id: int | None = None, session: Session = Depends(get_session)) -> list[Transaction]:
-    statement = select(Transaction)
+def _serialize_transaction(tx: Transaction) -> TransactionRead:
+    sorted_tags = sorted(tx.tags, key=lambda tag: (tag.name.lower(), tag.id or 0))
+    return TransactionRead(
+        id=tx.id,  # type: ignore[arg-type]
+        account_id=tx.account_id,
+        project_id=tx.project_id,
+        purchased_at=tx.purchased_at,
+        settled_at=tx.settled_at,
+        description=tx.description,
+        amount=tx.amount,
+        fee=tx.fee,
+        project=ProjectRead.model_validate(tx.project) if tx.project is not None else None,
+        tags=[TagRead.model_validate(tag) for tag in sorted_tags],
+    )
+
+
+def _get_transaction_or_404(session: Session, transaction_id: int) -> Transaction:
+    statement = (
+        select(Transaction)
+        .options(selectinload(Transaction.project), selectinload(Transaction.tags))
+        .where(Transaction.id == transaction_id)
+    )
+    tx = session.exec(statement).first()
+    if tx is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    return tx
+
+
+@router.get("/transactions", response_model=list[TransactionRead])
+def list_transactions(
+    account_id: int | None = None,
+    project_id: int | None = None,
+    tag_id: int | None = None,
+    session: Session = Depends(get_session),
+) -> list[TransactionRead]:
+    statement = select(Transaction).options(
+        selectinload(Transaction.project),
+        selectinload(Transaction.tags),
+    )
     if account_id is not None:
         statement = statement.where(Transaction.account_id == account_id)
+    if project_id is not None:
+        statement = statement.where(Transaction.project_id == project_id)
+    if tag_id is not None:
+        statement = statement.join(
+            TransactionTag, TransactionTag.transaction_id == Transaction.id
+        ).where(TransactionTag.tag_id == tag_id)
     statement = statement.order_by(Transaction.purchased_at.desc(), Transaction.id.desc())
-    return list(session.exec(statement).all())
+    return [_serialize_transaction(tx) for tx in session.exec(statement).all()]
+
+
+@router.get("/transactions/{transaction_id}", response_model=TransactionRead)
+def get_transaction(transaction_id: int, session: Session = Depends(get_session)) -> TransactionRead:
+    return _serialize_transaction(_get_transaction_or_404(session, transaction_id))
+
+
+@router.patch("/transactions/{transaction_id}", response_model=TransactionRead)
+def update_transaction(
+    transaction_id: int,
+    payload: TransactionUpdate,
+    session: Session = Depends(get_session),
+) -> TransactionRead:
+    tx = _get_transaction_or_404(session, transaction_id)
+    fields = payload.model_fields_set
+    if "project_id" in fields:
+        if payload.project_id is not None:
+            _get_or_404(session, Project, payload.project_id, "Project")
+        tx.project_id = payload.project_id
+    if "tag_ids" in fields:
+        if payload.tag_ids is None:
+            raise HTTPException(status_code=400, detail="tag_ids cannot be null")
+        unique_ids = list(dict.fromkeys(payload.tag_ids))
+        if unique_ids:
+            found_tags = list(session.exec(select(Tag).where(Tag.id.in_(unique_ids))).all())
+            found_ids = {tag.id for tag in found_tags}
+            missing = [tid for tid in unique_ids if tid not in found_ids]
+            if missing:
+                raise HTTPException(status_code=404, detail=f"Tag not found: {missing[0]}")
+            tx.tags = found_tags
+        else:
+            tx.tags = []
+    session.add(tx)
+    session.commit()
+    return _serialize_transaction(_get_transaction_or_404(session, transaction_id))
 
 
 # --- AI ---
